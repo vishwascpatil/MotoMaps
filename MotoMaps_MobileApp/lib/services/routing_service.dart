@@ -21,6 +21,12 @@ class RoutingService {
   // Remember if TWO_WHEELER is rejected by the API/region so reroutes never double-timeout.
   bool _twoWheelerSupported = true;
 
+  // Last along-route progress (metres from route start) for the active route.
+  // Used to stop progress snapping backwards onto an earlier/parallel segment
+  // near the destination. Reset whenever a new route object arrives (reroute).
+  ActiveRoute? _progressRoute;
+  double? _lastProgressMeters;
+
   void dispose() {
     _client.close();
   }
@@ -533,6 +539,13 @@ class RoutingService {
   }
 
   /// Compute closest point, off-route distance, next turn, and remaining ETA.
+  ///
+  /// Progress is measured as distance ALONG the route polyline ("s"), not
+  /// straight-line distance. The previous implementation picked the first
+  /// step more than 22 m away in a straight line, so a turn already passed
+  /// became the "next" turn again (wrong left/right sign, distance counting
+  /// up), and remaining metres jumped when the globally-closest segment was
+  /// a parallel/return leg near the destination.
   RouteProgress computeProgress(ActiveRoute route, GeoPoint pos) {
     final pts = route.points;
     if (pts.length < 2) {
@@ -550,49 +563,105 @@ class RoutingService {
       );
     }
 
-    int bestIdx = 0;
-    double bestDist = double.infinity;
+    if (!identical(_progressRoute, route)) {
+      _progressRoute = route;
+      _lastProgressMeters = null;
+    }
+
+    // Cumulative along-route distance at each polyline point.
+    final cum = List<double>.filled(pts.length, 0.0);
+    for (int i = 1; i < pts.length; i++) {
+      cum[i] = cum[i - 1] + pts[i - 1].distanceToMeters(pts[i]);
+    }
+    final totalAlong = math.max(1.0, cum.last);
+
+    // Project the rider onto every segment: (segment, off-route m, s m).
+    var bestIdx = 0;
+    var bestDist = double.infinity;
+    var bestS = 0.0;
+    // Same, but restricted to s not far behind the last known progress.
+    var fwdIdx = -1;
+    var fwdDist = double.infinity;
+    var fwdS = 0.0;
+    final lastS = _lastProgressMeters;
     for (int i = 0; i < pts.length - 1; i++) {
-      final d = _pointToSegmentMeters(pos, pts[i], pts[i + 1]);
+      final segLen = cum[i + 1] - cum[i];
+      final (d, t) = _projectOnSegment(pos, pts[i], pts[i + 1]);
+      final s = cum[i] + t * segLen;
       if (d < bestDist) {
         bestDist = d;
         bestIdx = i;
+        bestS = s;
+      }
+      // Allow 30 m of GPS jitter backwards, but never snap back to an
+      // earlier leg of the route once progress is established.
+      if (lastS == null || s >= lastS - 30.0) {
+        if (d < fwdDist) {
+          fwdDist = d;
+          fwdIdx = i;
+          fwdS = s;
+        }
       }
     }
+    // Prefer the forward candidate unless it is implausibly far off-route
+    // (e.g. rider genuinely took a shortcut back), then fall back to global.
+    if (fwdIdx >= 0 && (lastS == null || fwdDist <= 60.0)) {
+      bestIdx = fwdIdx;
+      bestDist = fwdDist;
+      bestS = fwdS;
+    }
+    _lastProgressMeters = bestS;
 
-    double remaining = pos.distanceToMeters(pts[bestIdx + 1]);
-    for (int i = bestIdx + 1; i < pts.length - 1; i++) {
-      remaining += pts[i].distanceToMeters(pts[i + 1]);
+    final remaining = math.max(0.0, totalAlong - bestS);
+    final destDist = pos.distanceToMeters(route.destination);
+    // Arrive only when the road distance left is small. Straight-line
+    // closeness alone (destination across the street, route still looping
+    // 200 m around) must not trigger ARRIVED early.
+    final arrived = remaining < 18.0 || (destDist < 18.0 && remaining < 40.0);
+    final progress = arrived ? 1.0 : (bestS / totalAlong).clamp(0.0, 1.0);
+    final remSec = arrived ? 0.0 : route.totalDurationSeconds * (remaining / totalAlong);
+
+    // Map each step onto along-route distance, kept monotonic so a step can
+    // never be matched to an earlier parallel leg than the previous step.
+    final stepS = List<double>.filled(route.steps.length, totalAlong);
+    var prevStepS = 0.0;
+    for (int i = 0; i < route.steps.length; i++) {
+      var sBestDist = double.infinity;
+      var sBest = totalAlong;
+      for (int j = 0; j < pts.length - 1; j++) {
+        final (d, t) = _projectOnSegment(route.steps[i].location, pts[j], pts[j + 1]);
+        final s = cum[j] + t * (cum[j + 1] - cum[j]);
+        if (s < prevStepS - 1.0) continue;
+        if (d < sBestDist) {
+          sBestDist = d;
+          sBest = s;
+        }
+      }
+      stepS[i] = math.max(prevStepS, sBest);
+      prevStepS = stepS[i];
     }
 
-    final destDist = pos.distanceToMeters(route.destination);
-    final arrived = destDist < 18.0 || remaining < 18.0;
-    final total = math.max(1.0, route.totalDistanceMeters);
-    final progress = arrived ? 1.0 : (1.0 - (remaining / total)).clamp(0.0, 1.0);
-    final remSec = arrived ? 0.0 : route.totalDurationSeconds * (remaining / total);
-
-    RouteStep nextStep = route.steps.isNotEmpty
-        ? route.steps.last
-        : RouteStep(
-            location: route.destination,
-            turn: TurnKind.arrive,
-            streetName: route.destinationName.toUpperCase(),
-            distanceMeters: remaining,
-            durationSeconds: remSec,
-          );
-    double nextTurnDist = destDist;
-
-    if (!arrived && route.steps.length > 1) {
-      for (int i = 1; i < route.steps.length; i++) {
-        final s = route.steps[i];
-        final d = pos.distanceToMeters(s.location);
-        if (d > 22.0 || i == route.steps.length - 1) {
-          nextStep = s;
-          nextTurnDist = d;
+    // Next turn = first step still ahead of the rider (8 m grace so the
+    // sign stays up until the junction is actually reached).
+    RouteStep? nextStep;
+    var nextTurnDist = remaining;
+    if (!arrived) {
+      final firstIdx = route.steps.length > 1 ? 1 : 0;
+      for (int i = firstIdx; i < route.steps.length; i++) {
+        if (stepS[i] >= bestS - 8.0) {
+          nextStep = route.steps[i];
+          nextTurnDist = math.max(0.0, stepS[i] - bestS);
           break;
         }
       }
     }
+    nextStep ??= RouteStep(
+      location: route.destination,
+      turn: TurnKind.arrive,
+      streetName: route.destinationName.toUpperCase(),
+      distanceMeters: remaining,
+      durationSeconds: remSec,
+    );
 
     final segTraffic = bestIdx < route.segmentTraffic.length
         ? route.segmentTraffic[bestIdx]
@@ -610,6 +679,25 @@ class RoutingService {
       inHeavyTraffic: segTraffic == TrafficLevel.heavy,
       arrived: arrived,
     );
+  }
+
+  /// Project [p] onto segment [a]-[b]; returns (distance m, t in 0..1).
+  static (double, double) _projectOnSegment(GeoPoint p, GeoPoint a, GeoPoint b) {
+    final double latRad = p.lat * math.pi / 180.0;
+    const double mPerDegLat = 111320.0;
+    final double mPerDegLon = 111320.0 * math.cos(latRad);
+    final double ax = (a.lon - p.lon) * mPerDegLon;
+    final double ay = (a.lat - p.lat) * mPerDegLat;
+    final double bx = (b.lon - p.lon) * mPerDegLon;
+    final double by = (b.lat - p.lat) * mPerDegLat;
+    final double vx = bx - ax;
+    final double vy = by - ay;
+    final double len2 = vx * vx + vy * vy;
+    if (len2 < 0.0001) return (math.sqrt(ax * ax + ay * ay), 0.0);
+    final double t = (-(ax * vx + ay * vy) / len2).clamp(0.0, 1.0);
+    final double cx = ax + t * vx;
+    final double cy = ay + t * vy;
+    return (math.sqrt(cx * cx + cy * cy), t);
   }
 
   /// Decode Google standard encoded polyline string (precision 1e-5).
