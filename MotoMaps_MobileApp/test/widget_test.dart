@@ -797,4 +797,38 @@ void main() {
     expect(prog.arrived, isFalse);
     expect(prog.remainingMeters, greaterThan(1000));
   });
+
+  test('Freemium routing: Google only for subscribers, OSRM for free riders', () {
+    // Free rider with a Google key set for search: still OSRM (zero cost).
+    expect(
+      RoutingService.useGoogleRouting(
+        subscriptionActive: false,
+        googleApiKey: 'some-key',
+      ),
+      isFalse,
+    );
+    // Subscriber with key: Google routing + traffic.
+    expect(
+      RoutingService.useGoogleRouting(
+        subscriptionActive: true,
+        googleApiKey: 'some-key',
+      ),
+      isTrue,
+    );
+    // Subscriber without key: falls back to OSRM, never crashes.
+    expect(
+      RoutingService.useGoogleRouting(
+        subscriptionActive: true,
+        googleApiKey: '',
+      ),
+      isFalse,
+    );
+    expect(
+      RoutingService.useGoogleRouting(
+        subscriptionActive: true,
+        googleApiKey: null,
+      ),
+      isFalse,
+    );
+  });
 }
