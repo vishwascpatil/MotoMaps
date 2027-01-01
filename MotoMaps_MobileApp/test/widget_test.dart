@@ -739,4 +739,62 @@ void main() {
     expect(log.estimatedMah, closeTo(83.7, 0.5));
     expect(tracker.trips.length, 1);
   });
+
+  test('Passed turn is not shown again: next sign is the upcoming turn', () {
+    // North ~500 m, left (west) ~540 m, right (north) ~500 m.
+    const a = GeoPoint(12.9780, 77.6400);
+    const b = GeoPoint(12.9825, 77.6400);
+    const c = GeoPoint(12.9825, 77.6350);
+    const d = GeoPoint(12.9870, 77.6350);
+    final route = ActiveRoute(
+      destinationName: 'Dest',
+      origin: a,
+      destination: d,
+      points: const [a, b, c, d],
+      segmentTraffic: const [TrafficLevel.free, TrafficLevel.free, TrafficLevel.free],
+      steps: const [
+        RouteStep(location: a, turn: TurnKind.straight, streetName: 'START', distanceMeters: 500, durationSeconds: 60),
+        RouteStep(location: b, turn: TurnKind.left, streetName: 'WEST RD', distanceMeters: 540, durationSeconds: 60),
+        RouteStep(location: c, turn: TurnKind.right, streetName: 'NORTH RD', distanceMeters: 500, durationSeconds: 60),
+      ],
+      surroundingRoads: const [],
+      totalDistanceMeters: 1540,
+      totalDurationSeconds: 180,
+    );
+    final routing = RoutingService();
+    // Approaching the left turn: sign is left, ~110 m to go.
+    final before = routing.computeProgress(route, const GeoPoint(12.9815, 77.6400));
+    expect(before.nextTurn, TurnKind.left);
+    expect(before.nextTurnMeters, closeTo(111, 15));
+    // ~110 m PAST the left turn, heading west: sign must advance to the
+    // upcoming right turn (old code showed left again, distance counting up).
+    final after = routing.computeProgress(route, const GeoPoint(12.9825, 77.6390));
+    expect(after.nextTurn, TurnKind.right);
+    expect(after.nextTurnMeters, closeTo(433, 25));
+    expect(after.remainingMeters, closeTo(933, 40));
+  });
+
+  test('Near destination: straight-line closeness does not trigger early arrival', () {
+    // Destination is ~110 m from the start as the crow flies, but the road
+    // loops ~1.1 km around to reach it.
+    const a = GeoPoint(12.9780, 77.6400);
+    const b = GeoPoint(12.9830, 77.6400);
+    const c = GeoPoint(12.9830, 77.6410);
+    const dest = GeoPoint(12.97809, 77.6410);
+    final route = ActiveRoute(
+      destinationName: 'Loop House',
+      origin: a,
+      destination: dest,
+      points: const [a, b, c, dest],
+      segmentTraffic: const [TrafficLevel.free, TrafficLevel.free, TrafficLevel.free],
+      steps: const [],
+      surroundingRoads: const [],
+      totalDistanceMeters: 1200,
+      totalDurationSeconds: 240,
+    );
+    final routing = RoutingService();
+    final prog = routing.computeProgress(route, a);
+    expect(prog.arrived, isFalse);
+    expect(prog.remainingMeters, greaterThan(1000));
+  });
 }
