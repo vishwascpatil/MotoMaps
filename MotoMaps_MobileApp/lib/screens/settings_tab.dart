@@ -10,6 +10,7 @@ class SettingsTab extends StatefulWidget {
   final UsageTracker usage;
   final LocationPermission locationPerm;
   final String googleMapsKey;
+  final bool subscriptionActive;
   final bool autoStartOnLink;
   final bool autoReroute;
   final bool tftDarkMode;
@@ -18,6 +19,7 @@ class SettingsTab extends StatefulWidget {
   final int lastSentRleBytes;
   final VoidCallback onOpenLocationSettings;
   final ValueChanged<String> onSaveApiKey;
+  final ValueChanged<bool> onSubscriptionChanged;
   final ValueChanged<bool> onAutoStartChanged;
   final ValueChanged<bool> onAutoRerouteChanged;
   final ValueChanged<bool> onTftDarkModeChanged;
@@ -34,6 +36,7 @@ class SettingsTab extends StatefulWidget {
     required this.usage,
     required this.locationPerm,
     required this.googleMapsKey,
+    required this.subscriptionActive,
     required this.autoStartOnLink,
     required this.autoReroute,
     required this.tftDarkMode,
@@ -42,6 +45,7 @@ class SettingsTab extends StatefulWidget {
     required this.lastSentRleBytes,
     required this.onOpenLocationSettings,
     required this.onSaveApiKey,
+    required this.onSubscriptionChanged,
     required this.onAutoStartChanged,
     required this.onAutoRerouteChanged,
     required this.onTftDarkModeChanged,
@@ -917,6 +921,29 @@ class _SettingsTabState extends State<SettingsTab> {
                 ),
               ),
             ],
+          ),
+        ),
+
+        _sectionTitle('Google Maps Subscription'),
+        GlassmorphicCard(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: SwitchListTile.adaptive(
+            value: widget.subscriptionActive,
+            activeTrackColor: AppColors.primaryBlue,
+            onChanged: (v) {
+              AppHaptics.tick();
+              widget.onSubscriptionChanged(v);
+            },
+            title: const Text(
+              'Google Routing + Live Traffic',
+              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: AppColors.textPrimary),
+            ),
+            subtitle: Text(
+              widget.subscriptionActive
+                  ? 'On: routes and traffic come from Google Maps.'
+                  : 'Off: free OpenStreetMap routing. Turn on with a subscription for Google routing and live traffic.',
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+            ),
           ),
         ),
 

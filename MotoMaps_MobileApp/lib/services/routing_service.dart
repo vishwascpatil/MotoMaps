@@ -192,19 +192,35 @@ class RoutingService {
     }).toList();
   }
 
-  /// Fetch real road route via Google Routes API v2 (with live traffic!) when [googleApiKey]
-  /// is set; otherwise falls back to free OSRM public server.
-  /// Pass [fastReroute] = true during live riding to use tight 5 s timeouts + instant OSRM
-  /// fallback so rerouting never stalls for 12–24 seconds.
+  /// Decide the routing provider for the freemium model:
+  /// Google Maps routing + live traffic only for paying subscribers
+  /// (and only when a Google key is available); everyone else routes
+  /// free on OpenStreetMap via OSRM. Pure function, unit-tested.
+  static bool useGoogleRouting({
+    required bool subscriptionActive,
+    required String? googleApiKey,
+  }) {
+    return subscriptionActive && (googleApiKey?.trim().isNotEmpty ?? false);
+  }
+
+  /// Fetch a road route. Subscribers ([subscriptionActive] = true) get
+  /// Google Routes API v2 with live traffic; free riders always route on
+  /// OpenStreetMap via OSRM at zero API cost, even if a Google key is set
+  /// for search. Pass [fastReroute] = true during live riding for tight
+  /// timeouts + instant OSRM fallback so rerouting never stalls.
   Future<ActiveRoute> fetchRoute({
     required GeoPoint origin,
     required GeoPoint destination,
     required String destinationName,
     String? googleApiKey,
+    bool subscriptionActive = false,
     bool fastReroute = false,
   }) async {
     final key = googleApiKey?.trim() ?? '';
-    if (key.isNotEmpty) {
+    if (useGoogleRouting(
+      subscriptionActive: subscriptionActive,
+      googleApiKey: key,
+    )) {
       try {
         return await _fetchGoogleRoute(
           origin: origin,
