@@ -1,0 +1,76 @@
+menu "MotoMaps Display Configuration"
+
+    choice MOTOMAPS_SPI_HOST
+        prompt "SPI Host Peripheral"
+        default MOTOMAPS_SPI_HOST_SPI2
+
+        config MOTOMAPS_SPI_HOST_SPI2
+            bool "SPI2_HOST (FSPI - recommended)"
+        config MOTOMAPS_SPI_HOST_SPI3
+            bool "SPI3_HOST (HSPI)"
+    endchoice
+
+    config MOTOMAPS_PIN_SCL
+        int "GC9A01 SCL (Clock) GPIO"
+        default 12
+        range 0 48
+
+    config MOTOMAPS_PIN_SDA
+        int "GC9A01 SDA (MOSI) GPIO"
+        default 11
+        range 0 48
+
+    config MOTOMAPS_PIN_CS
+        int "GC9A01 CS (Chip Select) GPIO"
+        default 10
+        range 0 48
+
+    config MOTOMAPS_PIN_DC
+        int "GC9A01 DC (Data/Command) GPIO"
+        default 14
+        range 0 48
+
+    config MOTOMAPS_PIN_RST
+        int "GC9A01 RST (Reset) GPIO"
+        default 9
+        range -1 48
+        help
+            Set to -1 only if RST is tied directly to 3V3 or EN.
+
+    config MOTOMAPS_SPI_CLOCK_MHZ
+        int "SPI Clock Speed (MHz)"
+        default 20
+        range 4 40
+        help
+            Use 20 MHz on breadboard jumper wires for clean signals.
+            Increase to 40 MHz only with short soldered wires.
+
+    config MOTOMAPS_COLOR_BGR
+        bool "Use BGR color order (standard GC9A01)"
+        default y
+        help
+            If the RED bar looks blue and the BLUE bar looks red, toggle this option.
+
+    config MOTOMAPS_INVERT_COLORS
+        bool "Enable Display Inversion (0x21)"
+        default y
+        help
+            If black looks white and colors look negative, toggle this option.
+
+    config MOTOMAPS_MIRROR_X
+        bool "Mirror X axis (MADCTL MX)"
+        default n
+
+    config MOTOMAPS_MIRROR_Y
+        bool "Mirror Y axis (MADCTL MY)"
+        default n
+
+    config MOTOMAPS_SWAP_XY
+        bool "Swap X/Y axes (90-degree rotate, MADCTL MV)"
+        default n
+
+    config MOTOMAPS_RUN_SELFTEST
+        bool "Show 6-second wiring & RGB self-test at boot"
+        default y
+
+endmenu
