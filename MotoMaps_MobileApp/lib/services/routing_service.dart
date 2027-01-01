@@ -782,12 +782,23 @@ class RoutingService {
     return double.tryParse(clean) ?? 0.0;
   }
 
+  static TurnKind parseGoogleTurn(String maneuver) => _parseGoogleTurn(maneuver);
+
   static TurnKind _parseGoogleTurn(String maneuver) {
     if (maneuver.contains('UTURN')) return TurnKind.uturn;
-    if (maneuver.contains('SLIGHT_LEFT') || maneuver.contains('FORK_LEFT')) {
+    if (maneuver == 'MERGE' || maneuver.contains('DEPART') || maneuver == 'STRAIGHT') {
+      return TurnKind.straight;
+    }
+    if (maneuver.contains('SLIGHT_LEFT') ||
+        maneuver.contains('FORK_LEFT') ||
+        maneuver.contains('KEEP_LEFT') ||
+        maneuver.contains('RAMP_LEFT')) {
       return TurnKind.slightLeft;
     }
-    if (maneuver.contains('SLIGHT_RIGHT') || maneuver.contains('FORK_RIGHT')) {
+    if (maneuver.contains('SLIGHT_RIGHT') ||
+        maneuver.contains('FORK_RIGHT') ||
+        maneuver.contains('KEEP_RIGHT') ||
+        maneuver.contains('RAMP_RIGHT')) {
       return TurnKind.slightRight;
     }
     if (maneuver.contains('LEFT')) return TurnKind.left;
@@ -809,11 +820,22 @@ class RoutingService {
     return firstLine.toUpperCase();
   }
 
+  static TurnKind parseOsrmTurn(String type, String modifier) => _parseOsrmTurn(type, modifier);
+
   static TurnKind _parseOsrmTurn(String type, String modifier) {
     if (type == 'arrive') return TurnKind.arrive;
     if (modifier.contains('uturn')) return TurnKind.uturn;
-    if (modifier.contains('slight left')) return TurnKind.slightLeft;
-    if (modifier.contains('slight right')) return TurnKind.slightRight;
+    if (type == 'continue' || type == 'new name' || type == 'merge') {
+      if (modifier.contains('left')) return TurnKind.slightLeft;
+      if (modifier.contains('right')) return TurnKind.slightRight;
+      return TurnKind.straight;
+    }
+    if (modifier.contains('slight left') || (type == 'fork' && modifier.contains('left'))) {
+      return TurnKind.slightLeft;
+    }
+    if (modifier.contains('slight right') || (type == 'fork' && modifier.contains('right'))) {
+      return TurnKind.slightRight;
+    }
     if (modifier.contains('left')) return TurnKind.left;
     if (modifier.contains('right')) return TurnKind.right;
     return TurnKind.straight;
@@ -829,26 +851,5 @@ class RoutingService {
       }
     } catch (_) {}
     return 'Google API error (HTTP $statusCode)';
-  }
-
-  static double _pointToSegmentMeters(GeoPoint p, GeoPoint a, GeoPoint b) {
-    final double latRad = p.lat * math.pi / 180.0;
-    const double mPerDegLat = 111320.0;
-    final double mPerDegLon = 111320.0 * math.cos(latRad);
-
-    final double ax = (a.lon - p.lon) * mPerDegLon;
-    final double ay = (a.lat - p.lat) * mPerDegLat;
-    final double bx = (b.lon - p.lon) * mPerDegLon;
-    final double by = (b.lat - p.lat) * mPerDegLat;
-
-    final double vx = bx - ax;
-    final double vy = by - ay;
-    final double len2 = vx * vx + vy * vy;
-    if (len2 < 0.0001) return math.sqrt(ax * ax + ay * ay);
-
-    final double t = (-(ax * vx + ay * vy) / len2).clamp(0.0, 1.0);
-    final double cx = ax + t * vx;
-    final double cy = ay + t * vy;
-    return math.sqrt(cx * cx + cy * cy);
   }
 }

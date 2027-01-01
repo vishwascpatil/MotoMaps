@@ -169,6 +169,7 @@ class TftFrameState {
   final bool simulated;
   final bool showTripSummary;
   final bool darkMode;
+  final bool buildings3d;
   final int animTick;
   final String? arrivalTimeText; // e.g. '7:49' (12-hour clock ETA)
 
@@ -190,6 +191,7 @@ class TftFrameState {
     required this.simulated,
     this.showTripSummary = true,
     this.darkMode = false,
+    this.buildings3d = false,
     required this.animTick,
     this.arrivalTimeText,
   });

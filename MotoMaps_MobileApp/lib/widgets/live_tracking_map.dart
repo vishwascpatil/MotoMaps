@@ -211,9 +211,10 @@ class _LiveTrackingMapState extends State<LiveTrackingMap> {
   Set<Polyline> _buildPolylines(ActiveRoute route) {
     var pts = route.points;
     var segTraffic = route.segmentTraffic;
+    List<GeoPoint> pastPts = const [];
     if (pts.length < 2) return const {};
 
-    // While actively navigating, hide the traveled blue tail behind the rider marker (Google-Maps style).
+    // Split at the rider marker: covered track behind in GREY, future route ahead in BLUE/traffic colors.
     if (widget.navigating) {
       final rp = widget.riderPosition;
       final latRad = rp.lat * math.pi / 180.0;
@@ -244,24 +245,43 @@ class _LiveTrackingMapState extends State<LiveTrackingMap> {
         }
       }
       if (bestDist <= 30.0) {
-        pts = [GeoPoint(bestLat, bestLon), ...pts.sublist(bestSeg + 1)];
+        final splitPt = GeoPoint(bestLat, bestLon);
+        pastPts = [...pts.sublist(0, bestSeg + 1), splitPt];
+        pts = [splitPt, ...pts.sublist(bestSeg + 1)];
         segTraffic = segTraffic.length > bestSeg ? segTraffic.sublist(bestSeg) : const [];
       }
     }
-    if (pts.length < 2) return const {};
+    if (pts.length < 2 && pastPts.length < 2) return const {};
 
-    final out = <Polyline>{
-      Polyline(
-        polylineId: const PolylineId('casing'),
-        points: pts.map(_toLatLng).toList(),
-        width: 9,
-        color: _darkStyle ? Colors.black.withValues(alpha: 0.8) : const Color(0xFF0F2544),
-        jointType: JointType.round,
-        startCap: Cap.roundCap,
-        endCap: Cap.roundCap,
-        zIndex: 1,
-      ),
-    };
+    final out = <Polyline>{};
+    if (pastPts.length >= 2) {
+      out.add(
+        Polyline(
+          polylineId: const PolylineId('covered_grey'),
+          points: pastPts.map(_toLatLng).toList(),
+          width: 6,
+          color: _darkStyle ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
+          jointType: JointType.round,
+          startCap: Cap.roundCap,
+          endCap: Cap.roundCap,
+          zIndex: 1,
+        ),
+      );
+    }
+    if (pts.length >= 2) {
+      out.add(
+        Polyline(
+          polylineId: const PolylineId('casing'),
+          points: pts.map(_toLatLng).toList(),
+          width: 9,
+          color: _darkStyle ? Colors.black.withValues(alpha: 0.8) : const Color(0xFF0F2544),
+          jointType: JointType.round,
+          startCap: Cap.roundCap,
+          endCap: Cap.roundCap,
+          zIndex: 2,
+        ),
+      );
+    }
 
     int runStart = 0;
     int part = 0;
@@ -300,7 +320,7 @@ class _LiveTrackingMapState extends State<LiveTrackingMap> {
           jointType: JointType.round,
           startCap: Cap.roundCap,
           endCap: Cap.roundCap,
-          zIndex: 2,
+          zIndex: 3,
         ),
       );
       runStart = runEnd;

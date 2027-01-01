@@ -16,10 +16,10 @@ import '../services/routing_service.dart';
 import '../services/usage_tracker.dart';
 import '../widgets/liquid_nav_bar.dart';
 import '../widgets/live_tracking_map.dart';
-import '../widgets/tft_preview.dart';
+import '../widgets/maplibre_3d_map.dart';
 import 'settings_tab.dart';
 
-enum _AppTab { display, maps, settings }
+enum _AppTab { map, settings }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -73,15 +73,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   double _lastPrefetchedPpm = 0.72;
   String _googleMapsKey = '';
   bool _subscriptionActive = false;
+  bool _useMapLibre3d = true;
   bool _autoStartOnLink = true;
   bool _autoReroute = true;
   bool _tftDarkMode = false;
+  bool _tftBuildings3d = false;
   bool _showSummaryEvery5Min = true;
   bool _hapticsEnabled = true;
   bool _wasBleConnected = false;
   bool _wasArrived = false;
   int _lastZoomDetent = -1;
-  _AppTab _tab = _AppTab.display;
+  _AppTab _tab = _AppTab.map;
 
   bool _navigating = false;
   bool _showLiveTraffic = true;
@@ -233,6 +235,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _googleMapsKey = prefs.getString('google_maps_key') ?? '';
       _subscriptionActive = prefs.getBool('google_subscription_active') ?? false;
+      _useMapLibre3d = prefs.getBool('phone_map_use_maplibre') ?? true;
       _pxPerMeter = (prefs.getDouble('zoom_ppm') ?? 0.72).clamp(_minPpm, _maxPpm);
       _targetPxPerMeter = _pxPerMeter;
       _lastPrefetchedPpm = _pxPerMeter;
@@ -240,6 +243,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _autoStartOnLink = prefs.getBool('auto_start_link') ?? true;
       _autoReroute = prefs.getBool('auto_reroute') ?? true;
       _tftDarkMode = prefs.getBool('tft_dark_mode') ?? false;
+      _tftBuildings3d = prefs.getBool('tft_buildings_3d') ?? false;
       _showSummaryEvery5Min = prefs.getBool('show_summary_5min') ?? true;
       _hapticsEnabled = haptics;
     });
@@ -259,12 +263,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _googleMapsKey = '';
       _subscriptionActive = false;
+      _useMapLibre3d = true;
       _pxPerMeter = 0.72;
       _targetPxPerMeter = 0.72;
       _autoZoomEnabled = true;
       _autoStartOnLink = true;
       _autoReroute = true;
       _tftDarkMode = false;
+      _tftBuildings3d = false;
       _showSummaryEvery5Min = true;
       _hapticsEnabled = true;
       _errorText = null;
@@ -328,7 +334,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Refine with fresh high-accuracy GPS fix
       final current = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
+          accuracy: LocationAccuracy.bestForNavigation,
           timeLimit: Duration(seconds: 8),
         ),
       );
@@ -593,8 +599,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _setTftZoom(targetPpm, immediateSend: true);
   }
 
+  void _clearRouteAndAddress({bool clearText = true}) {
+    _searchDebounce?.cancel();
+    if (clearText) _searchCtrl.clear();
+    _resetAfterArrival(clearText: clearText, arrived: _wasArrived);
+  }
+
   void _onSearchChanged(String text) {
     _searchDebounce?.cancel();
+    if (text.trim().isEmpty) {
+      // Clearing the address field clears the map, route, nav state, and pod screen too.
+      _resetAfterArrival(clearText: false, arrived: _wasArrived);
+      return;
+    }
     if (text.trim().length < 3) {
       setState(() {
         _results = [];
@@ -931,8 +948,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _resetAfterArrival() {
-    _finalizeActiveTrip(arrived: true);
+  void _resetAfterArrival({bool clearText = true, bool arrived = true}) {
+    _finalizeActiveTrip(arrived: arrived);
     _gpsSub?.cancel();
     _gpsSub = null;
     _trafficRefreshTimer?.cancel();
@@ -941,7 +958,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _arrivalResetTimer = null;
     _smoothTimer?.cancel();
     _smoothTimer = null;
-    _searchCtrl.clear();
+    if (clearText) _searchCtrl.clear();
     if (!mounted) return;
     setState(() {
       _route = null;
@@ -1016,6 +1033,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       simulated: false,
       showTripSummary: showSummary,
       darkMode: _tftDarkMode,
+      buildings3d: _tftBuildings3d,
       animTick: _animTick,
       arrivalTimeText: r == null
           ? null
@@ -1225,6 +1243,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return (snapped, heading);
     }
     return (_riderPos, _targetHeadingDeg);
+  }
+
+  void _setBuildings3d(bool enabled) {
+    if (_tftBuildings3d == enabled) return;
+    setState(() => _tftBuildings3d = enabled);
+    unawaited(_saveBoolPref('tft_buildings_3d', enabled));
+    _renderAndMaybeSend(forceSend: true);
+  }
+
+  /// Fetch an exact live GPS fix and snap both the phone map and ESP32-S3 pod to it.
+  Future<void> _recenterToExactLocation() async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) return;
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm != LocationPermission.always && perm != LocationPermission.whileInUse) return;
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          timeLimit: Duration(seconds: 5),
+        ),
+      );
+      if (!mounted) return;
+      final exact = GeoPoint(pos.latitude, pos.longitude);
+      setState(() {
+        _riderPos = exact;
+        _displayPos = exact;
+        _hasRealFix = true;
+        if (pos.heading.isFinite && pos.heading >= 0 && pos.speed > 0.8) {
+          _headingDeg = pos.heading;
+          _targetHeadingDeg = pos.heading;
+        }
+      });
+      _renderAndMaybeSend(forceSend: true);
+      unawaited(_prefetchRoadTiles(sendWhenReady: true));
+    } catch (_) {}
   }
 
   @override
@@ -1480,8 +1537,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     icon: const Icon(Icons.cancel_rounded, color: _tertiary, size: 19),
                                     onPressed: () {
                                       AppHaptics.tick();
-                                      _searchCtrl.clear();
-                                      setState(() => _results = []);
+                                      FocusScope.of(context).unfocus();
+                                      _clearRouteAndAddress();
                                     },
                                   )
                                 : null,
@@ -1627,55 +1684,129 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                   const SizedBox(height: 14),
 
-                  // Round Display Preview (bigger!) + Zoom Card
-                  if (_tab == _AppTab.display) ...[
-                    _card(
-                      padding: const EdgeInsets.fromLTRB(14, 22, 14, 16),
-                      child: Column(
+                  // Single unified live map (MapLibre 3D default, toggleable to Google Maps)
+                  if (_tab == _AppTab.map) ...[
+                    if (_useMapLibre3d || kIsWeb)
+                      MapLibre3dMap(
+                        route: _routeForDisplay(_route),
+                        riderPosition: mapRiderPos,
+                        headingDeg: mapHeadingDeg,
+                        height: 460,
+                        rerouting: _rerouting,
+                        arrived: prog?.arrived ?? false,
+                        navigating: _navigating,
+                        remainingMeters: prog?.remainingMeters ?? double.infinity,
+                        is3d: _tftBuildings3d,
+                        on3dChanged: _setBuildings3d,
+                        onRecenterGps: _recenterToExactLocation,
+                        onSwitchToGoogle: () {
+                          setState(() => _useMapLibre3d = false);
+                          _saveBoolPref('phone_map_use_maplibre', false);
+                        },
+                      )
+                    else
+                      Stack(
                         children: [
-                          TftPreview(
-                            indexBuffer: _lastFrame?.indices,
-                            size: 268,
+                          LiveTrackingMap(
+                            route: _routeForDisplay(_route),
+                            riderPosition: mapRiderPos,
+                            headingDeg: mapHeadingDeg,
+                            height: 460,
+                            rerouting: _rerouting,
+                            arrived: prog?.arrived ?? false,
+                            navigating: _navigating,
+                            remainingMeters: prog?.remainingMeters ?? double.infinity,
                           ),
-                          const SizedBox(height: 12),
-                          Text(
-                            _locating
-                                ? 'Finding your location...'
-                                : _ble.isConnected
-                                    ? '${(_lastSentRleBytes / 1024).toStringAsFixed(1)} KB  •  ${_ble.lastTransferMs} ms'
-                                    : _hasRealFix
-                                        ? 'Current location ready'
-                                        : 'Display disconnected',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                              color: _tertiary,
+                          Positioned(
+                            top: 12,
+                            left: 98,
+                            child: Material(
+                              color: Colors.white.withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(20),
+                              elevation: 1.5,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: () {
+                                  AppHaptics.tick();
+                                  setState(() => _useMapLibre3d = true);
+                                  _saveBoolPref('phone_map_use_maplibre', true);
+                                },
+                                child: const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  child: Text(
+                                    '3D Map',
+                                    style: TextStyle(
+                                      color: AppColors.primaryBlue,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 14),
-                          const Divider(),
+                        ],
+                      ),
+                    const SizedBox(height: 12),
+                    _card(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _locating
+                                      ? 'Finding your location...'
+                                      : _ble.isConnected
+                                          ? 'Pod live • ${(_lastSentRleBytes / 1024).toStringAsFixed(1)} KB • ${_ble.lastTransferMs} ms'
+                                          : 'Pod disconnected • ${(_lastSentRleBytes / 1024).toStringAsFixed(1)} KB',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: _secondary,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.all(3),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceSubtle,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: AppColors.glassBorder),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _ZoomPill(
+                                      label: '2D',
+                                      selected: !_tftBuildings3d,
+                                      onTap: () {
+                                        AppHaptics.tick();
+                                        _setBuildings3d(false);
+                                      },
+                                    ),
+                                    const SizedBox(width: 2),
+                                    _ZoomPill(
+                                      label: '3D',
+                                      selected: _tftBuildings3d,
+                                      onTap: () {
+                                        AppHaptics.tick();
+                                        _setBuildings3d(true);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                           const SizedBox(height: 12),
+                          const Divider(),
+                          const SizedBox(height: 10),
                           _buildZoomControls(),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 14),
-                  ],
-
-                  // Google Maps live tracking card
-                  if (_tab == _AppTab.maps) ...[
-                    LiveTrackingMap(
-                      route: _routeForDisplay(_route),
-                      riderPosition: mapRiderPos,
-                      headingDeg: mapHeadingDeg,
-                      height: 450,
-                      rerouting: _rerouting,
-                      arrived: prog?.arrived ?? false,
-                      navigating: _navigating,
-                      remainingMeters: prog?.remainingMeters ?? double.infinity,
-                    ),
-                    const SizedBox(height: 12),
-                    _card(child: _buildZoomControls()),
                     const SizedBox(height: 14),
                   ],
 

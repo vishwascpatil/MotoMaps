@@ -21,8 +21,7 @@ class LiquidNavBar extends StatefulWidget {
 
 class _LiquidNavBarState extends State<LiquidNavBar> {
   static const _tabs = [
-    (label: 'Display', icon: Icons.watch_rounded),
-    (label: 'Maps', icon: Icons.map_rounded),
+    (label: 'Map', icon: Icons.map_rounded),
     (label: 'Settings', icon: Icons.settings_rounded),
   ];
 
@@ -63,7 +62,7 @@ class _LiquidNavBarState extends State<LiquidNavBar> {
         child: Center(
           heightFactor: 1.0,
           child: Container(
-            width: 268,
+            width: 196,
             height: 58,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),

@@ -241,6 +241,7 @@ class MapFrameEncoder {
         : const [];
 
     final route = state.route;
+    List<_PtM> coveredRoutePts = const [];
     List<_PtM> snappedRoutePts = const [];
     List<TrafficLevel> snappedTraffic = const [];
     double camOriginX = 0.0;
@@ -282,14 +283,21 @@ class MapFrameEncoder {
           effectiveHeadingDeg = routeBearing;
         }
 
-        // Google-Maps style: trim the already-traveled route behind the puck so ONLY
-        // the forward blue line ahead of the arrow is drawn (grey road remains behind).
+        // Google-Maps style: split the route at the rider puck —
+        // covered track behind is drawn in muted GREY, future track ahead in BLUE/traffic colors.
+        final pastPts = <_PtM>[
+          ...snappedRoutePts.sublist(0, snap.segIndex + 1),
+          _PtM(snap.x, snap.y),
+        ];
         final fwdPts = <_PtM>[_PtM(snap.x, snap.y)];
         final fwdTraffic = <TrafficLevel>[];
         for (int i = snap.segIndex + 1; i < snappedRoutePts.length; i++) {
           fwdPts.add(snappedRoutePts[i]);
           final tIdx = i - 1;
           fwdTraffic.add(tIdx < snappedTraffic.length ? snappedTraffic[tIdx] : TrafficLevel.free);
+        }
+        if (pastPts.length >= 2) {
+          coveredRoutePts = pastPts;
         }
         if (fwdPts.length >= 2) {
           snappedRoutePts = fwdPts;
@@ -322,6 +330,22 @@ class MapFrameEncoder {
     double toScreenY(GeoPoint p) {
       final (pwx, pwy) = RoadTileService.latLonToWorldPx(p.lat, p.lon, refZoom);
       return metersToScreenY((pwx - riderWx) * mpp, -(pwy - riderWy) * mpp);
+    }
+
+    // Layer -1 (optional 3D toggle): painter-sorted faux-3D extruded buildings
+    if (state.buildings3d &&
+        state.pxPerMeter >= 0.40 &&
+        roadTiles != null &&
+        roadTiles.tiles.isNotEmpty) {
+      _drawVectorBuildings3d(
+        fb,
+        state,
+        sinH,
+        cosH,
+        roadTiles,
+        camOriginX: camOriginX,
+        camOriginY: camOriginY,
+      );
     }
 
     // Layer 0: crisp straight vector road centerlines (OpenFreeMap MVT),
@@ -367,6 +391,36 @@ class MapFrameEncoder {
             _drawCapsuleLine(fb, x0, y0, x1, y1, 3.2, cRoadMajor, false);
             _drawCapsuleLine(fb, x0, y0, x1, y1, 2.0, cOffWhite, false);
           }
+        }
+      }
+
+      // Layer 1b: already-covered track behind the rider puck rendered in muted GREY
+      // (Google-Maps style), cleanly below the vivid forward blue route.
+      if (coveredRoutePts.length >= 2) {
+        final cx = Float32List(coveredRoutePts.length);
+        final cy = Float32List(coveredRoutePts.length);
+        for (int i = 0; i < coveredRoutePts.length; i++) {
+          cx[i] = metersToScreenX(coveredRoutePts[i].x, coveredRoutePts[i].y);
+          cy[i] = metersToScreenY(coveredRoutePts[i].x, coveredRoutePts[i].y);
+        }
+        for (int i = 0; i < coveredRoutePts.length - 1; i++) {
+          if (dark) {
+            _drawCapsuleLine(fb, cx[i], cy[i], cx[i + 1], cy[i + 1], 5.2, cHudBg, false);
+          } else {
+            _drawCapsuleLine(fb, cx[i], cy[i], cx[i + 1], cy[i + 1], 5.2, cWhite, false);
+          }
+        }
+        for (int i = 0; i < coveredRoutePts.length - 1; i++) {
+          _drawCapsuleLineAA(
+            fb,
+            cx[i],
+            cy[i],
+            cx[i + 1],
+            cy[i + 1],
+            3.8,
+            cMuted,
+            dark: dark,
+          );
         }
       }
 
@@ -419,8 +473,11 @@ class MapFrameEncoder {
         _drawCapsuleLineAA(fb, sx[i], sy[i], sx[i + 1], sy[i + 1], r, col, dashed: dashed, dark: dark);
       }
 
-      // Layer 3b: true-turn white junction arrows painted on top of the snapped route
-      _drawRouteTurnArrows(fb, route, sx, sy, refZoom, mpp, riderWx, riderWy, drawPts);
+      // Layer 3b: clean Google-Maps-style white turn dots at every upcoming serious turn
+      // (hidden while rerouting so stale dots never mark an abandoned road).
+      if (!state.rerouting) {
+        _drawRouteTurnDots(fb, route, sx, sy, refZoom, mpp, riderWx, riderWy, drawPts);
+      }
 
       // Layer 4: unmistakable green destination house pin (anchored to snapped endpoint)
       final destX = drawPts.isNotEmpty
@@ -467,29 +524,23 @@ class MapFrameEncoder {
     } else {
       final accent = state.inHeavyTraffic ? cRed : cBlue;
       final distText = _formatTurnDist(state.nextTurnMeters);
-      _drawRoundRectOutline(fb, 64, 18, 112, 34, 17, accent, fillCol: pillFill, borderPx: 1);
-      // High-contrast circular badge holding a big bold white turn arrow (clean & optically centered!)
-      _fillCircleF(fb, 84.5, 34.5, 14.5, accent);
-      _drawTurnIconLarge(fb, 84.5, 34.5, state.nextTurn, cWhite);
-      _drawTextTightCentered(fb, 138, 32, distText, 1, pillText);
+      _drawRoundRectOutline(fb, 60, 18, 120, 34, 17, accent, fillCol: pillFill, borderPx: 1);
+      // High-contrast circular badge holding one bold white turn arrow (optically centered).
+      _fillCircleF(fb, 80.0, 35.0, 14.5, accent);
+      _drawTurnIconLarge(fb, 80.0, 35.0, state.nextTurn, cWhite);
+      // Make the distance fill the right half of the pill cleanly (scale 3 for <=4 chars like "80m").
+      final int distScale = distText.length <= 4 ? 3 : 2;
+      final int distY = 35 - (7 * distScale) ~/ 2;
+      _drawTextTightCentered(fb, 136, distY, distText, distScale, pillText);
     }
 
-    // Layer 7: Bottom Arrival Time | Duration | km left pill — compact scale-1, shown every 5 minutes
-    if (route != null && state.showTripSummary) {
-      final etaMin = state.arrived ? 0 : (state.remainingSeconds / 60.0).ceil();
-      final kmLeft = state.arrived ? 0.0 : (state.remainingMeters / 1000.0);
-      final etaStr = etaMin >= 60
-          ? '${etaMin ~/ 60}h${(etaMin % 60).toString().padLeft(2, '0')}'
-          : '${etaMin}m';
-      final kmStr = kmLeft >= 100 ? '${kmLeft.round()}km' : '${kmLeft.toStringAsFixed(1)}km';
+    // Layer 7: Always-on bottom pill showing ONLY the estimated arrival time (ETA) at scale 2.
+    if (route != null) {
       final arrStr = state.arrivalTimeText ?? formatClockEta(state.remainingSeconds, short: true);
-      final sepCol = dark ? cMuted : cRoadMajor;
-      _drawRoundRectOutline(fb, 61, 191, 118, 22, 11, cMuted, fillCol: pillFill, borderPx: 1);
-      _drawTextTightCentered(fb, 82, 199, arrStr, 1, state.arrived ? cGreen : cBlue);
-      _fillRect(fb, 102, 196, 1, 12, sepCol);
-      _drawTextTightCentered(fb, 119, 199, etaStr, 1, pillText);
-      _fillRect(fb, 136, 196, 1, 12, sepCol);
-      _drawTextTightCentered(fb, 156, 199, kmStr, 1, pillText);
+      final pillW = math.max(72, _textWidthTight(arrStr, 2) + 22);
+      final pillX = _cx - pillW ~/ 2;
+      _drawRoundRectOutline(fb, pillX, 191, pillW, 26, 13, cMuted, fillCol: pillFill, borderPx: 1);
+      _drawTextTightCentered(fb, _cx, 197, arrStr, 2, state.arrived ? cGreen : cBlue);
     }
 
     // Layer 8: outer bezel progress ring
@@ -572,8 +623,56 @@ class MapFrameEncoder {
     return crc;
   }
 
-  /// Draw Google-Maps-style crisp white directional arrows ONLY at true turn junctions.
-  static void _drawRouteTurnArrows(
+  /// Minimum geometric bend angle (degrees) for a road turn to qualify for a
+  /// Google-Maps-style white junction arrow on the route line.
+  static const double minSeriousTurnBendDeg = 50.0;
+
+  /// True only for serious maneuvers whose actual snapped road geometry bends sharply.
+  static bool isSeriousTurn(TurnKind turn, double bendDeg) {
+    if (turn == TurnKind.uturn) return bendDeg >= 100.0;
+    if (turn != TurnKind.left && turn != TurnKind.right) return false;
+    return bendDeg >= minSeriousTurnBendDeg;
+  }
+
+  /// Measure the actual bend angle (0..180 deg) at vertex [idx] along [pts]
+  /// in local meters over ~[windowM] incoming and outgoing spans.
+  static double _measureTurnBendDeg(List<_PtM> pts, int idx, {double windowM = 20.0}) {
+    double backAcc = 0.0;
+    double inDx = 0.0;
+    double inDy = 0.0;
+    for (int i = idx - 1; i >= 0 && backAcc < windowM; i--) {
+      final dx = pts[idx].x - pts[i].x;
+      final dy = pts[idx].y - pts[i].y;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d < 0.5) continue;
+      inDx = dx;
+      inDy = dy;
+      backAcc = d;
+    }
+
+    double fwdAcc = 0.0;
+    double outDx = 0.0;
+    double outDy = 0.0;
+    for (int i = idx + 1; i < pts.length && fwdAcc < windowM; i++) {
+      final dx = pts[i].x - pts[idx].x;
+      final dy = pts[i].y - pts[idx].y;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d < 0.5) continue;
+      outDx = dx;
+      outDy = dy;
+      fwdAcc = d;
+    }
+
+    final inLen = math.sqrt(inDx * inDx + inDy * inDy);
+    final outLen = math.sqrt(outDx * outDx + outDy * outDy);
+    if (inLen < 3.0 || outLen < 3.0) return 0.0;
+    final dot = ((inDx * outDx + inDy * outDy) / (inLen * outLen)).clamp(-1.0, 1.0);
+    return math.acos(dot) * 180.0 / math.pi;
+  }
+
+  /// Draw clean Google-Maps-style white dots on the blue route at every upcoming
+  /// serious turn junction (hard left/right >= 50 deg or U-turn >= 100 deg).
+  static void _drawRouteTurnDots(
     Uint8List fb,
     ActiveRoute route,
     Float32List sx,
@@ -586,8 +685,11 @@ class MapFrameEncoder {
   ) {
     if (drawPts.length < 3 || route.steps.isEmpty) return;
 
+    final drawn = <(double, double)>[];
     for (final step in route.steps) {
-      if (step.turn == TurnKind.straight || step.turn == TurnKind.arrive) {
+      if (step.turn != TurnKind.left &&
+          step.turn != TurnKind.right &&
+          step.turn != TurnKind.uturn) {
         continue;
       }
 
@@ -614,138 +716,282 @@ class MapFrameEncoder {
         continue;
       }
 
-      final jx = sx[bestIdx];
-      final jy = sy[bestIdx];
-      // Skip junctions hidden behind bezel or top/bottom pills
-      if (jx < 20 || jx > width - 20 || jy < 56 || jy > 188) {
+      // Require a genuine sharp geometric bend so gentle forks/curves never get turn dots.
+      final bendDeg = _measureTurnBendDeg(drawPts, bestIdx);
+      if (!isSeriousTurn(step.turn, bendDeg)) {
         continue;
       }
 
-      // Walk backward up to ~16 px for a bold incoming arrow tail
-      final inPts = <(double, double)>[(jx, jy)];
-      double backAcc = 0.0;
-      for (int i = bestIdx - 1; i >= 0 && backAcc < 16.0; i--) {
-        final px0 = inPts.last.$1;
-        final py0 = inPts.last.$2;
-        final px1 = sx[i];
-        final py1 = sy[i];
-        final seg = math.sqrt((px1 - px0) * (px1 - px0) + (py1 - py0) * (py1 - py0));
-        if (seg < 0.5) continue;
-        final remain = 16.0 - backAcc;
-        if (seg > remain) {
-          final f = remain / seg;
-          inPts.add((px0 + (px1 - px0) * f, py0 + (py1 - py0) * f));
-          backAcc = 16.0;
-        } else {
-          inPts.add((px1, py1));
-          backAcc += seg;
+      final jx = sx[bestIdx];
+      final jy = sy[bestIdx];
+      // Skip junctions hidden behind bezel, top/bottom pills, or right under the rider puck
+      final distFromPuck = math.sqrt((jx - _mapCx) * (jx - _mapCx) + (jy - _mapCy) * (jy - _mapCy));
+      if (jx < 20 || jx > width - 20 || jy < 62 || jy > 186 || distFromPuck < 10.0) {
+        continue;
+      }
+
+      // Avoid stacking two dots on top of each other at dense junctions.
+      bool tooClose = false;
+      for (final prev in drawn) {
+        final dx = jx - prev.$1;
+        final dy = jy - prev.$2;
+        if (dx * dx + dy * dy < 144.0) {
+          tooClose = true;
+          break;
         }
       }
+      if (tooClose) continue;
+      drawn.add((jx, jy));
 
-      // Walk forward up to ~18 px for the outgoing arrow shaft
-      final outPts = <(double, double)>[(jx, jy)];
-      double fwdAcc = 0.0;
-      double lastTx = 0.0;
-      double lastTy = -1.0;
-      for (int i = bestIdx + 1; i < drawPts.length && fwdAcc < 18.0; i++) {
-        final px0 = outPts.last.$1;
-        final py0 = outPts.last.$2;
-        final px1 = sx[i];
-        final py1 = sy[i];
-        final dx = px1 - px0;
-        final dy = py1 - py0;
-        final seg = math.sqrt(dx * dx + dy * dy);
-        if (seg < 0.5) continue;
-        lastTx = dx / seg;
-        lastTy = dy / seg;
-        final remain = 18.0 - fwdAcc;
-        if (seg > remain) {
-          final f = remain / seg;
-          outPts.add((px0 + dx * f, py0 + dy * f));
-          fwdAcc = 18.0;
-        } else {
-          outPts.add((px1, py1));
-          fwdAcc += seg;
+      // Crisp dark rim + pure white dot (high contrast on blue route in sunlight).
+      _fillCircleF(fb, jx, jy, 5.2, cBlack);
+      _fillCircleF(fb, jx, jy, 3.6, cWhite);
+    }
+  }
+
+  /// Render stylized faux-3D extruded building blocks from MVT `building` polygons
+  /// using the existing 16-color TFT palette (zero firmware changes needed).
+  static void _drawVectorBuildings3d(
+    Uint8List fb,
+    TftFrameState state,
+    double sinH,
+    double cosH,
+    RoadTileSnapshot snapshot, {
+    double camOriginX = 0.0,
+    double camOriginY = 0.0,
+  }) {
+    final z = snapshot.zoom;
+    final mpp = RoadTileService.metersPerTilePx(state.riderPosition.lat, z);
+    final (riderWx, riderWy) = RoadTileService.latLonToWorldPx(
+      state.riderPosition.lat,
+      state.riderPosition.lon,
+      z,
+    );
+    final double camWx = riderWx + camOriginX / mpp;
+    final double camWy = riderWy - camOriginY / mpp;
+    final double screenScale = mpp * state.pxPerMeter;
+
+    final bool dark = state.darkMode;
+    final int wallLitCol = dark ? cTrack : cRoadMajor;
+    final int wallShadeCol = dark ? cHudBg : cMuted;
+    final int roofCol = dark ? cRoadMinor : cOffWhite;
+    final int edgeCol = dark ? cMuted : cRoadMinor;
+
+    // Collect visible projected building footprints
+    final polys = <(double sortY, double hPx, Float32List xs, Float32List ys)>[];
+    final double heightScale = (state.pxPerMeter / 1.15).clamp(0.45, 1.55);
+
+    for (final tile in snapshot.tiles.values) {
+      final vr = tile.vectorRoads;
+      if (vr == null || vr.buildings.isEmpty) continue;
+      final double extent = vr.extent.toDouble();
+      final double tileScale = RoadTileService.tileSize / extent;
+      final double tileOriginWx = tile.x * RoadTileService.tileSize - camWx;
+      final double tileOriginWy = tile.y * RoadTileService.tileSize - camWy;
+      final double sScale = tileScale * screenScale;
+      final double ax = cosH * sScale;
+      final double bx = sinH * sScale;
+      final double ay = sinH * sScale;
+      final double by = -cosH * sScale;
+      final double ox = _mapCx + (tileOriginWx * cosH + tileOriginWy * sinH) * screenScale;
+      final double oy = _mapCy + (tileOriginWx * sinH - tileOriginWy * cosH) * screenScale;
+
+      for (final b in vr.buildings) {
+        final xy = b.xy;
+        final n = xy.length ~/ 2;
+        if (n < 3) continue;
+        double minX = 9999, maxX = -9999, minY = 9999, maxY = -9999;
+        final xs = Float32List(n);
+        final ys = Float32List(n);
+        for (int i = 0; i < n; i++) {
+          final lx = xy[i * 2].toDouble();
+          final ly = xy[i * 2 + 1].toDouble();
+          final sx = ox + ax * lx + bx * ly;
+          final sy = oy + ay * lx + by * ly;
+          xs[i] = sx;
+          ys[i] = sy;
+          if (sx < minX) minX = sx;
+          if (sx > maxX) maxX = sx;
+          if (sy < minY) minY = sy;
+          if (sy > maxY) maxY = sy;
+        }
+        // Cull off-screen or tiny sub-pixel footprints
+        if (maxX < -24 || minX > width + 24 || maxY < -24 || minY > height + 24) {
+          continue;
+        }
+        if ((maxX - minX) < 3.5 && (maxY - minY) < 3.5) continue;
+        // Deterministic skyline variation for untagged buildings (10..24 m) while
+        // preserving real taller OSM tower heights.
+        final int hash = ((xy[0] * 73 + xy[1] * 179 + tile.x * 31) & 0x7FFF);
+        final double effHeight =
+            b.heightM <= 12 ? (10.0 + (hash % 15)) : b.heightM.toDouble();
+        final hPx = (effHeight * 0.56 * heightScale).clamp(5.5, 22.0);
+        polys.add((maxY, hPx, xs, ys));
+      }
+    }
+
+    if (polys.isEmpty) return;
+    // Painter sort back-to-front so closer roofs overlap taller walls behind them
+    polys.sort((a, b) => a.$1.compareTo(b.$1));
+
+    final wallXs = Float32List(4);
+    final wallYs = Float32List(4);
+    // Light from top-left creates bright roofs, lit side walls, and deep shaded front walls.
+    const double sunX = -0.78;
+    const double sunY = 0.62;
+
+    for (final p in polys) {
+      final hPx = p.$2;
+      final xs = p.$3;
+      final ys = p.$4;
+      final n = xs.length;
+      final dx = hPx * 0.52;
+      final dy = -hPx * 0.84; // Strong isometric lift upward & right
+
+      // Compute polygon winding so edge normals always point outward.
+      double area2 = 0.0;
+      for (int i = 0; i < n; i++) {
+        final j = (i + 1) % n;
+        area2 += xs[i] * ys[j] - xs[j] * ys[i];
+      }
+      final double sign = area2 >= 0 ? 1.0 : -1.0;
+
+      // Ground base footprint (shaded side so zero gaps appear between base and walls).
+      _fillPolyClipped(fb, xs, ys, n, wallShadeCol);
+
+      // Draw crisp 3-tone extruded side & front walls with corner pillar creases.
+      for (int i = 0; i < n; i++) {
+        final j = (i + 1) % n;
+        final x0 = xs[i];
+        final y0 = ys[i];
+        final x1 = xs[j];
+        final y1 = ys[j];
+        final ex = x1 - x0;
+        final ey = y1 - y0;
+        final eLen = math.sqrt(ex * ex + ey * ey);
+        if (eLen < 0.8) continue;
+
+        // Outward normal in screen space (y-down)
+        final nx = (ey / eLen) * sign;
+        final ny = (-ex / eLen) * sign;
+        // Skip walls facing away from our camera extrusion view (-dx, -dy)
+        if ((nx * -dx + ny * -dy) < -0.15) continue;
+
+        final bool litFace = (nx * sunX + ny * sunY) < 0.15;
+        final int faceCol = litFace ? wallLitCol : wallShadeCol;
+
+        wallXs[0] = x0;
+        wallYs[0] = y0;
+        wallXs[1] = x1;
+        wallYs[1] = y1;
+        wallXs[2] = x1 + dx;
+        wallYs[2] = y1 + dy;
+        wallXs[3] = x0 + dx;
+        wallYs[3] = y0 + dy;
+        _fillPolyClipped(fb, wallXs, wallYs, 4, faceCol);
+      }
+
+      // Crisp dark vertical corner creases & base edge anchor the block to the ground.
+      for (int i = 0; i < n; i++) {
+        final j = (i + 1) % n;
+        final ex = xs[j] - xs[i];
+        final ey = ys[j] - ys[i];
+        if (ex * ex + ey * ey < 2.0) continue;
+        _drawLineClipped(fb, xs[i], ys[i], xs[i] + dx, ys[i] + dy, edgeCol);
+      }
+
+      // Elevated sunlit roof shifted by (dx, dy)
+      final rx = Float32List(n);
+      final ry = Float32List(n);
+      for (int i = 0; i < n; i++) {
+        rx[i] = xs[i] + dx;
+        ry[i] = ys[i] + dy;
+      }
+      _fillPolyClipped(fb, rx, ry, n, roofCol);
+      for (int i = 0; i < n; i++) {
+        final j = (i + 1) % n;
+        _drawLineClipped(fb, rx[i], ry[i], rx[j], ry[j], edgeCol);
+      }
+    }
+  }
+
+  /// Fast scanline polygon fill clipped cleanly to the round TFT display circle.
+  static void _fillPolyClipped(
+    Uint8List fb,
+    Float32List xs,
+    Float32List ys,
+    int n,
+    int color,
+  ) {
+    if (n < 3) return;
+    double minY = ys[0], maxY = ys[0];
+    for (int i = 1; i < n; i++) {
+      final y = ys[i];
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    final yStart = math.max(0, minY.floor());
+    final yEnd = math.min(height - 1, maxY.ceil());
+    if (yStart > yEnd) return;
+
+    final hits = <double>[];
+    for (int y = yStart; y <= yEnd; y++) {
+      final fy = y + 0.5;
+      hits.clear();
+      for (int i = 0, j = n - 1; i < n; j = i++) {
+        final yi = ys[i], yj = ys[j];
+        if ((yi <= fy && yj > fy) || (yj <= fy && yi > fy)) {
+          final t = (fy - yi) / (yj - yi);
+          hits.add(xs[i] + t * (xs[j] - xs[i]));
         }
       }
+      if (hits.length < 2) continue;
+      hits.sort();
+      final dy = y - _geoCy;
+      final dy2 = dy * dy;
+      if (dy2 > _mapClipR2) continue;
+      final maxDx = math.sqrt(_mapClipR2 - dy2);
+      final clipMinX = math.max(0, (_geoCx - maxDx).ceil());
+      final clipMaxX = math.min(width - 1, (_geoCx + maxDx).floor());
+      final rowOff = y * width;
 
-      if (backAcc < 4.0 || fwdAcc < 4.0) continue;
-
-      // Combine tail -> junction -> bold outgoing head
-      final tipBaseX = outPts.last.$1;
-      final tipBaseY = outPts.last.$2;
-      final nx = -lastTy;
-      final ny = lastTx;
-
-      final tipX = (tipBaseX + lastTx * 9.0).round();
-      final tipY = (tipBaseY + lastTy * 9.0).round();
-      final wlX = (tipBaseX - lastTx * 3.0 + nx * 8.5).round();
-      final wlY = (tipBaseY - lastTy * 3.0 + ny * 8.5).round();
-      final wrX = (tipBaseX - lastTx * 3.0 - nx * 8.5).round();
-      final wrY = (tipBaseY - lastTy * 3.0 - ny * 8.5).round();
-
-      // Bold dark outline casing first so pure white pops in bright sunlight
-      for (int i = 0; i < inPts.length - 1; i++) {
-        _drawCapsuleLine(
-          fb,
-          inPts[i].$1,
-          inPts[i].$2,
-          inPts[i + 1].$1,
-          inPts[i + 1].$2,
-          4.6,
-          cBlack,
-          false,
-        );
+      for (int k = 0; k + 1 < hits.length; k += 2) {
+        final x0 = math.max(clipMinX, hits[k].ceil());
+        final x1 = math.min(clipMaxX, hits[k + 1].floor());
+        for (int x = x0; x <= x1; x++) {
+          fb[rowOff + x] = color;
+        }
       }
-      for (int i = 0; i < outPts.length - 1; i++) {
-        _drawCapsuleLine(
-          fb,
-          outPts[i].$1,
-          outPts[i].$2,
-          outPts[i + 1].$1,
-          outPts[i + 1].$2,
-          4.6,
-          cBlack,
-          false,
-        );
-      }
-      _fillTriangle(
-        fb,
-        (tipBaseX + lastTx * 11.5).round(),
-        (tipBaseY + lastTy * 11.5).round(),
-        (tipBaseX - lastTx * 4.6 + nx * 10.6).round(),
-        (tipBaseY - lastTy * 4.6 + ny * 10.6).round(),
-        (tipBaseX - lastTx * 4.6 - nx * 10.6).round(),
-        (tipBaseY - lastTy * 4.6 - ny * 10.6).round(),
-        cBlack,
-      );
+    }
+  }
 
-      // Bold pure white turn arrow on top
-      for (int i = 0; i < inPts.length - 1; i++) {
-        _drawCapsuleLine(
-          fb,
-          inPts[i].$1,
-          inPts[i].$2,
-          inPts[i + 1].$1,
-          inPts[i + 1].$2,
-          2.8,
-          cWhite,
-          false,
-        );
+  static void _drawLineClipped(
+    Uint8List fb,
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+    int color,
+  ) {
+    final dx = x1 - x0;
+    final dy = y1 - y0;
+    final steps = math.max(dx.abs(), dy.abs()).ceil();
+    if (steps <= 0 || steps > 260) return;
+    final sx = dx / steps;
+    final sy = dy / steps;
+    double x = x0, y = y0;
+    for (int i = 0; i <= steps; i++) {
+      final ix = x.round();
+      final iy = y.round();
+      if (ix >= 0 && ix < width && iy >= 0 && iy < height) {
+        final cx = ix - _geoCx;
+        final cy = iy - _geoCy;
+        if (cx * cx + cy * cy <= _mapClipR2) {
+          fb[iy * width + ix] = color;
+        }
       }
-      for (int i = 0; i < outPts.length - 1; i++) {
-        _drawCapsuleLine(
-          fb,
-          outPts[i].$1,
-          outPts[i].$2,
-          outPts[i + 1].$1,
-          outPts[i + 1].$2,
-          2.8,
-          cWhite,
-          false,
-        );
-      }
-      _fillTriangle(fb, tipX, tipY, wlX, wlY, wrX, wrY, cWhite);
+      x += sx;
+      y += sy;
     }
   }
 

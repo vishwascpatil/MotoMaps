@@ -264,7 +264,7 @@ void main() {
 
     int countTurnArrowOutlineInMapArea(Uint8List indices) {
       int count = 0;
-      // Check black arrow casing around the left turn junction on white day-mode background
+      // Check black rim around the white turn dot at the junction on white day-mode background
       for (int y = 80; y <= 130; y++) {
         for (int x = 60; x <= 140; x++) {
           if (indices[y * 240 + x] == MapFrameEncoder.cBlack) count++;
@@ -275,10 +275,92 @@ void main() {
 
     final withTurn = MapFrameEncoder.renderAndEncode(frameFor(buildRoute(TurnKind.left)));
     final straightOnly = MapFrameEncoder.renderAndEncode(frameFor(buildRoute(TurnKind.straight)));
+    final slightOnly = MapFrameEncoder.renderAndEncode(frameFor(buildRoute(TurnKind.slightLeft)));
     expect(
       countTurnArrowOutlineInMapArea(withTurn.indices),
-      greaterThan(countTurnArrowOutlineInMapArea(straightOnly.indices) + 30),
+      greaterThan(countTurnArrowOutlineInMapArea(straightOnly.indices) + 15),
     );
+    // Gentle / slight turns never show a white junction arrow.
+    expect(
+      countTurnArrowOutlineInMapArea(slightOnly.indices),
+      equals(countTurnArrowOutlineInMapArea(straightOnly.indices)),
+    );
+
+    // Rerouting hides white turn arrows so stale guidance is never shown.
+    final reroutingFrame = TftFrameState(
+      riderPosition: start,
+      headingDeg: 0,
+      pxPerMeter: 0.72,
+      route: buildRoute(TurnKind.left),
+      nextTurn: TurnKind.left,
+      nextTurnMeters: 55,
+      streetName: 'LEFT RD',
+      remainingMeters: 131,
+      remainingSeconds: 25,
+      speedKmh: 20,
+      progress: 0.1,
+      inHeavyTraffic: false,
+      rerouting: true,
+      arrived: false,
+      simulated: false,
+      animTick: 0,
+    );
+    final whileRerouting = MapFrameEncoder.renderAndEncode(reroutingFrame);
+    expect(
+      countTurnArrowOutlineInMapArea(whileRerouting.indices),
+      equals(countTurnArrowOutlineInMapArea(straightOnly.indices)),
+    );
+
+    // Gentle bend (~25 deg) even if tagged LEFT must NOT get a white arrow.
+    const gentleEnd = GeoPoint(12.9790, 77.6398); // ~55m N, ~22m W (~22 deg bend)
+    final gentleRoute = ActiveRoute(
+      destinationName: 'Gentle Bend',
+      origin: start,
+      destination: gentleEnd,
+      points: const [start, turnPt, gentleEnd],
+      segmentTraffic: const [TrafficLevel.free, TrafficLevel.free],
+      steps: const [
+        RouteStep(location: start, turn: TurnKind.straight, streetName: 'START', distanceMeters: 55, durationSeconds: 10),
+        RouteStep(location: turnPt, turn: TurnKind.left, streetName: 'CURVE', distanceMeters: 60, durationSeconds: 10),
+      ],
+      surroundingRoads: const [],
+      totalDistanceMeters: 115,
+      totalDurationSeconds: 20,
+    );
+    final gentleStraight = ActiveRoute(
+      destinationName: 'Gentle Bend',
+      origin: start,
+      destination: gentleEnd,
+      points: const [start, turnPt, gentleEnd],
+      segmentTraffic: const [TrafficLevel.free, TrafficLevel.free],
+      steps: const [
+        RouteStep(location: start, turn: TurnKind.straight, streetName: 'START', distanceMeters: 55, durationSeconds: 10),
+        RouteStep(location: turnPt, turn: TurnKind.straight, streetName: 'CURVE', distanceMeters: 60, durationSeconds: 10),
+      ],
+      surroundingRoads: const [],
+      totalDistanceMeters: 115,
+      totalDurationSeconds: 20,
+    );
+    final gentleEnc = MapFrameEncoder.renderAndEncode(frameFor(gentleRoute));
+    final gentleStraightEnc = MapFrameEncoder.renderAndEncode(frameFor(gentleStraight));
+    expect(
+      countTurnArrowOutlineInMapArea(gentleEnc.indices),
+      equals(countTurnArrowOutlineInMapArea(gentleStraightEnc.indices)),
+    );
+
+    // Serious-turn predicate & cleaner maneuver parsing
+    expect(MapFrameEncoder.isSeriousTurn(TurnKind.left, 49), isFalse);
+    expect(MapFrameEncoder.isSeriousTurn(TurnKind.left, 50), isTrue);
+    expect(MapFrameEncoder.isSeriousTurn(TurnKind.slightRight, 90), isFalse);
+    expect(MapFrameEncoder.isSeriousTurn(TurnKind.uturn, 90), isFalse);
+    expect(MapFrameEncoder.isSeriousTurn(TurnKind.uturn, 140), isTrue);
+    expect(RoutingService.parseGoogleTurn('KEEP_LEFT'), TurnKind.slightLeft);
+    expect(RoutingService.parseGoogleTurn('RAMP_RIGHT'), TurnKind.slightRight);
+    expect(RoutingService.parseGoogleTurn('MERGE'), TurnKind.straight);
+    expect(RoutingService.parseGoogleTurn('TURN_LEFT'), TurnKind.left);
+    expect(RoutingService.parseOsrmTurn('continue', 'left'), TurnKind.slightLeft);
+    expect(RoutingService.parseOsrmTurn('fork', 'right'), TurnKind.slightRight);
+    expect(RoutingService.parseOsrmTurn('turn', 'left'), TurnKind.left);
   });
 
   test('MapLinkParser extracts destinations from geo, navigation, Google Maps & shared text', () {
@@ -466,14 +548,21 @@ void main() {
       }
     }
 
-    // 3. No traveled blue route tail should extend behind the puck (y=185, x=50..190).
+    // 3. No blue route tail should extend behind the puck (y=185, x=50..190),
+    // and the already-covered track directly behind the puck IS drawn in muted GREY (cMuted).
+    final behindGreyXs = <int>[];
     for (int x = 50; x <= 190; x++) {
+      final px = fb[185 * 240 + x];
       expect(
-        fb[185 * 240 + x],
+        px,
         isNot(MapFrameEncoder.cBlue),
         reason: 'Unexpected blue route tail behind puck at x=$x',
       );
+      if (px == MapFrameEncoder.cMuted) behindGreyXs.add(x);
     }
+    expect(behindGreyXs, isNotEmpty, reason: 'Covered track behind puck should render in grey');
+    final avgGreyX = behindGreyXs.reduce((a, b) => a + b) / behindGreyXs.length;
+    expect(avgGreyX, closeTo(119.5, 2.0));
 
     // 4. Oversized navigation arrow inside puck ring (y=120..150, x=104..136) has >175 blue pixels.
     int arrowBluePx = 0;
@@ -684,14 +773,45 @@ void main() {
         animTick: 0,
       ),
     );
-    // Arrival time text in blue sits in the left section of the bottom pill (x=68..96, y=198..206).
+    // Centered ETA-only text in blue sits inside the scale-2 bottom pill (x=92..148, y=196..212)
+    // and remains visible even when showTripSummary is false.
     int etaBluePx = 0;
-    for (int y = 198; y <= 206; y++) {
-      for (int x = 68; x <= 96; x++) {
+    for (int y = 196; y <= 212; y++) {
+      for (int x = 92; x <= 148; x++) {
         if (enc.indices[y * 240 + x] == MapFrameEncoder.cBlue) etaBluePx++;
       }
     }
-    expect(etaBluePx, greaterThan(20));
+    expect(etaBluePx, greaterThan(60));
+
+    final alwaysOnEnc = MapFrameEncoder.renderAndEncode(
+      TftFrameState(
+        riderPosition: start,
+        headingDeg: 0,
+        pxPerMeter: 1.0,
+        route: route,
+        nextTurn: TurnKind.arrive,
+        nextTurnMeters: 1200,
+        streetName: 'ETA',
+        remainingMeters: 1200,
+        remainingSeconds: 720,
+        speedKmh: 20,
+        progress: 0.2,
+        inHeavyTraffic: false,
+        rerouting: false,
+        arrived: false,
+        simulated: false,
+        showTripSummary: false,
+        arrivalTimeText: '7:49',
+        animTick: 0,
+      ),
+    );
+    int alwaysEtaBluePx = 0;
+    for (int y = 196; y <= 212; y++) {
+      for (int x = 92; x <= 148; x++) {
+        if (alwaysOnEnc.indices[y * 240 + x] == MapFrameEncoder.cBlue) alwaysEtaBluePx++;
+      }
+    }
+    expect(alwaysEtaBluePx, equals(etaBluePx));
   });
 
   test('UsageTracker logs per-trip estimated mAh and monthly Google API remaining calls', () async {
