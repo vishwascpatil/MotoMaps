@@ -72,6 +72,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _autoZoomEnabled = true;
   double _lastPrefetchedPpm = 0.72;
   String _googleMapsKey = '';
+  bool _subscriptionActive = false;
   bool _autoStartOnLink = true;
   bool _autoReroute = true;
   bool _tftDarkMode = false;
@@ -231,6 +232,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     AppHaptics.enabled = haptics;
     setState(() {
       _googleMapsKey = prefs.getString('google_maps_key') ?? '';
+      _subscriptionActive = prefs.getBool('google_subscription_active') ?? false;
       _pxPerMeter = (prefs.getDouble('zoom_ppm') ?? 0.72).clamp(_minPpm, _maxPpm);
       _targetPxPerMeter = _pxPerMeter;
       _lastPrefetchedPpm = _pxPerMeter;
@@ -256,6 +258,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     AppHaptics.enabled = true;
     setState(() {
       _googleMapsKey = '';
+      _subscriptionActive = false;
       _pxPerMeter = 0.72;
       _targetPxPerMeter = 0.72;
       _autoZoomEnabled = true;
@@ -653,6 +656,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         destination: destPoint,
         destinationName: place.title,
         googleApiKey: _googleMapsKey,
+        subscriptionActive: _subscriptionActive,
       );
 
       if (!mounted) return;
@@ -848,13 +852,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// turn back from red to blue automatically without flashing the REROUTE pill.
   Future<void> _refreshLiveTrafficSilently() async {
     final r = _route;
-    if (!_navigating || _rerouting || r == null || _googleMapsKey.trim().isEmpty) return;
+    if (!_navigating || _rerouting || r == null || !_subscriptionActive || _googleMapsKey.trim().isEmpty) return;
     try {
       final fresh = await _routing.fetchRoute(
         origin: _riderPos,
         destination: r.destination,
         destinationName: r.destinationName,
         googleApiKey: _googleMapsKey,
+        subscriptionActive: _subscriptionActive,
         fastReroute: true,
       );
       if (!mounted || !_navigating || _rerouting) return;
@@ -868,9 +873,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _toggleTraffic() {
     AppHaptics.light();
-    if (_googleMapsKey.trim().isEmpty) {
+    if (!_subscriptionActive || _googleMapsKey.trim().isEmpty) {
       setState(() {
-        _errorText = 'Add a Google Maps API key in Settings for live traffic colors.';
+        _errorText = _subscriptionActive
+            ? 'Add a Google Maps API key in Settings for live traffic colors.'
+            : 'Live traffic is part of the Google Maps subscription. Enable it in Settings.';
       });
       return;
     }
@@ -896,6 +903,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         destination: r.destination,
         destinationName: r.destinationName,
         googleApiKey: _googleMapsKey,
+        subscriptionActive: _subscriptionActive,
         fastReroute: true,
       );
       if (!mounted) return;
@@ -1394,6 +1402,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       usage: _usage,
                       locationPerm: _locationPerm,
                       googleMapsKey: _googleMapsKey,
+                      subscriptionActive: _subscriptionActive,
                       autoStartOnLink: _autoStartOnLink,
                       autoReroute: _autoReroute,
                       tftDarkMode: _tftDarkMode,
@@ -1407,6 +1416,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           _errorText = null;
                         });
                         _saveApiKey(k);
+                      },
+                      onSubscriptionChanged: (v) {
+                        setState(() {
+                          _subscriptionActive = v;
+                          _errorText = null;
+                        });
+                        _saveBoolPref('google_subscription_active', v);
                       },
                       onAutoStartChanged: (v) {
                         setState(() => _autoStartOnLink = v);
