@@ -14,12 +14,10 @@ import '../services/map_link_parser.dart';
 import '../services/road_tile_service.dart';
 import '../services/routing_service.dart';
 import '../services/usage_tracker.dart';
-import '../widgets/liquid_nav_bar.dart';
 import '../widgets/live_tracking_map.dart';
 import '../widgets/maplibre_3d_map.dart';
+import 'apple_maps_sheets.dart';
 import 'settings_tab.dart';
-
-enum _AppTab { map, settings }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -44,7 +42,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final RoutingService _routing = RoutingService(
     onGoogleApiCall: (sku) {
       unawaited(_usage.recordApiCall(sku).then((_) {
-        if (mounted && _tab == _AppTab.settings) setState(() {});
+        if (mounted && _profileSheetOpen) setState(() {});
       }));
     },
   );
@@ -78,12 +76,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _autoReroute = true;
   bool _tftDarkMode = false;
   bool _tftBuildings3d = false;
+  bool _showZoomDrawer = false;
+  bool _searchExpanded = false;
+  bool _navSheetExpanded = false;
+  bool _profileSheetOpen = false;
+  int _exploreDetent = 1; // 0 = collapsed (search only), 1 = medium (Places+Recents), 2 = expanded (+Pod/Zoom)
+  double _exploreDragDy = 0.0;
+  double _searchDragDy = 0.0;
   bool _showSummaryEvery5Min = true;
   bool _hapticsEnabled = true;
   bool _wasBleConnected = false;
   bool _wasArrived = false;
   int _lastZoomDetent = -1;
-  _AppTab _tab = _AppTab.map;
+  final FocusNode _searchFocus = FocusNode();
+  String _homeLabel = 'Home';
+  GeoPoint? _homePoint;
+  String _workLabel = 'Work';
+  GeoPoint? _workPoint;
 
   bool _navigating = false;
   bool _showLiveTraffic = true;
@@ -214,6 +223,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _intentSub?.cancel();
     _intents.dispose();
     _gpsSub?.cancel();
+    _searchFocus.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -246,6 +256,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _tftBuildings3d = prefs.getBool('tft_buildings_3d') ?? false;
       _showSummaryEvery5Min = prefs.getBool('show_summary_5min') ?? true;
       _hapticsEnabled = haptics;
+      final hLat = prefs.getDouble('saved_home_lat');
+      final hLon = prefs.getDouble('saved_home_lon');
+      if (hLat != null && hLon != null) {
+        _homePoint = GeoPoint(hLat, hLon);
+        _homeLabel = prefs.getString('saved_home_label') ?? 'Home';
+      }
+      final wLat = prefs.getDouble('saved_work_lat');
+      final wLon = prefs.getDouble('saved_work_lon');
+      if (wLat != null && wLon != null) {
+        _workPoint = GeoPoint(wLat, wLon);
+        _workLabel = prefs.getString('saved_work_label') ?? 'Work';
+      }
     });
   }
 
@@ -653,6 +675,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     FocusScope.of(context).unfocus();
     setState(() {
       _searchCtrl.text = place.title;
+      _searchExpanded = false;
+      _navSheetExpanded = false;
       _results = [];
       _loadingRoute = true;
       _errorText = null;
@@ -964,6 +988,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _route = null;
       _results = [];
       _navigating = false;
+      _navSheetExpanded = false;
       _rerouting = false;
       _wasArrived = false;
       _speedKmh = 0;
@@ -1059,10 +1084,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _ble.sendEncodedFrame(encoded);
       }
     }
-  }
-
-  Widget _card({required Widget child, EdgeInsetsGeometry padding = const EdgeInsets.all(16)}) {
-    return GlassmorphicCard(padding: padding, child: child);
   }
 
   Widget _buildZoomControls() {
@@ -1284,248 +1305,771 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final prog = _route != null ? _routing.computeProgress(_route!, _riderPos) : null;
-    final (mapRiderPos, mapHeadingDeg) = _snappedRiderForPhoneMap(_route);
+  String get _podStatusShort {
+    if (_locating) return 'Locating...';
+    if (_ble.isConnected) {
+      return 'Pod • ${(_lastSentRleBytes / 1024).toStringAsFixed(1)} KB • ${_ble.lastTransferMs} ms';
+    }
+    return 'Pod • ${(_lastSentRleBytes / 1024).toStringAsFixed(1)} KB';
+  }
 
-    return Scaffold(
-      extendBody: true,
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: const Color(0xF0F8FAFC),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(0.8),
-          child: Container(height: 0.8, color: AppColors.glassBorder),
-        ),
-        title: Row(
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.primaryBlue.withValues(alpha: 0.28),
-                    blurRadius: 12,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.asset(
-                  'assets/images/motomaps_logo.png',
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
-                    decoration: const BoxDecoration(gradient: AppColors.liquidGradient),
-                    child: const Icon(Icons.navigation_rounded, color: Colors.white, size: 18),
+  Widget _buildSettingsWidget() {
+    return SettingsTab(
+      ble: _ble,
+      usage: _usage,
+      locationPerm: _locationPerm,
+      googleMapsKey: _googleMapsKey,
+      subscriptionActive: _subscriptionActive,
+      autoStartOnLink: _autoStartOnLink,
+      autoReroute: _autoReroute,
+      tftDarkMode: _tftDarkMode,
+      showSummaryEvery5Min: _showSummaryEvery5Min,
+      hapticsEnabled: _hapticsEnabled,
+      lastSentRleBytes: _lastSentRleBytes,
+      onOpenLocationSettings: _ensureAlwaysLocationDialog,
+      onSaveApiKey: (k) {
+        setState(() {
+          _googleMapsKey = k;
+          _errorText = null;
+        });
+        _saveApiKey(k);
+      },
+      onSubscriptionChanged: (v) {
+        setState(() {
+          _subscriptionActive = v;
+          _errorText = null;
+        });
+        _saveBoolPref('google_subscription_active', v);
+      },
+      onAutoStartChanged: (v) {
+        setState(() => _autoStartOnLink = v);
+        _saveBoolPref('auto_start_link', v);
+      },
+      onAutoRerouteChanged: (v) {
+        setState(() => _autoReroute = v);
+        _saveBoolPref('auto_reroute', v);
+      },
+      onTftDarkModeChanged: (v) {
+        setState(() => _tftDarkMode = v);
+        _saveBoolPref('tft_dark_mode', v);
+        _renderAndMaybeSend(forceSend: true);
+      },
+      onShowSummaryChanged: (v) {
+        setState(() => _showSummaryEvery5Min = v);
+        _saveBoolPref('show_summary_5min', v);
+        _renderAndMaybeSend(forceSend: true);
+      },
+      onHapticsChanged: (v) {
+        AppHaptics.enabled = v;
+        setState(() => _hapticsEnabled = v);
+        _saveBoolPref('haptics_enabled', v);
+      },
+      onResetZoom: () => _setTftZoom(0.72, immediateSend: true),
+      onResendFrame: () => _renderAndMaybeSend(forceSend: true),
+      onResetAll: _resetAllSettings,
+      onUsageChanged: () => setState(() {}),
+    );
+  }
+
+  void _openPreferencesSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      enableDrag: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => ApplePreferencesSheet(
+        child: _buildSettingsWidget(),
+      ),
+    );
+  }
+
+  void _openProfileSheet() {
+    AppHaptics.tick();
+    setState(() => _profileSheetOpen = true);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      enableDrag: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => AppleProfileSheet(
+        bleConnected: _ble.isConnected,
+        bleScanning: _ble.isScanning,
+        podSubtitle: _ble.isConnected
+            ? 'Pod connected • MTU ${_ble.negotiatedMtu}'
+            : _ble.isScanning
+                ? 'Searching for MotoMaps pod...'
+                : 'Handlebar pod ready to pair',
+        tripCount: _usage.trips.length,
+        estHours: _usage.estimatedHoursPerCharge,
+        is3d: _tftBuildings3d,
+        zoomLabel: _formatRadiusLabel(_pxPerMeter),
+        onToggleBle: () {
+          Navigator.pop(ctx);
+          if (_ble.isConnected) {
+            _ble.disconnect();
+          } else {
+            _ble.scanAndConnect();
+          }
+        },
+        onToggle3d: () {
+          _setBuildings3d(!_tftBuildings3d);
+          Navigator.pop(ctx);
+        },
+        onOpenZoom: () {
+          Navigator.pop(ctx);
+          setState(() => _showZoomDrawer = true);
+        },
+        onOpenPreferences: () {
+          Navigator.pop(ctx);
+          _openPreferencesSheet();
+        },
+        onClose: () => Navigator.pop(ctx),
+      ),
+    ).whenComplete(() {
+      if (mounted) setState(() => _profileSheetOpen = false);
+    });
+  }
+
+  Future<void> _saveFavoritePlace(String slot, String label, GeoPoint pt) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('saved_${slot}_label', label);
+    await prefs.setDouble('saved_${slot}_lat', pt.lat);
+    await prefs.setDouble('saved_${slot}_lon', pt.lon);
+    if (!mounted) return;
+    setState(() {
+      if (slot == 'home') {
+        _homeLabel = label;
+        _homePoint = pt;
+      } else {
+        _workLabel = label;
+        _workPoint = pt;
+      }
+    });
+  }
+
+  void _handlePlaceShortcut(String slot) {
+    final pt = slot == 'home' ? _homePoint : _workPoint;
+    final label = slot == 'home' ? _homeLabel : _workLabel;
+    if (pt != null) {
+      AppHaptics.light();
+      unawaited(_selectDestination(
+        PlaceResult(title: label, subtitle: 'Saved place', location: pt),
+      ));
+      return;
+    }
+    AppHaptics.tick();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: AppleGlassSurface(
+            borderRadius: 28,
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Set ${slot == 'home' ? 'Home' : 'Work'}',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: _ink),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Save your current GPS location so you can route here in one tap.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13.5, color: _secondary),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF007AFF),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      unawaited(_saveFavoritePlace(
+                        slot,
+                        slot == 'home' ? 'Home' : 'Work',
+                        _riderPos,
+                      ));
+                    },
+                    child: const Text('Use Current Location', style: TextStyle(fontWeight: FontWeight.w700)),
                   ),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(width: 10),
-            const Text(
-              'MotoMaps',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.4,
-                color: AppColors.midnightNavy,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openAddPlacePrompt() {
+    AppHaptics.tick();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: AppleGlassSurface(
+            borderRadius: 28,
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Save Current Location',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: _ink),
+                ),
+                const SizedBox(height: 14),
+                ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xFF00B4D8),
+                    child: Icon(Icons.home_rounded, color: Colors.white),
+                  ),
+                  title: const Text('Save as Home', style: TextStyle(fontWeight: FontWeight.w600)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_saveFavoritePlace('home', 'Home', _riderPos));
+                  },
+                ),
+                const Divider(height: 1, indent: 56),
+                ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xFF8D6E63),
+                    child: Icon(Icons.work_rounded, color: Colors.white),
+                  ),
+                  title: const Text('Save as Work', style: TextStyle(fontWeight: FontWeight.w600)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_saveFavoritePlace('work', 'Work', _riderPos));
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _runNearbySearch(String category) {
+    AppHaptics.light();
+    _searchCtrl.text = category;
+    setState(() => _searchExpanded = true);
+    unawaited(_runSearch(category));
+  }
+
+  /// Exact Apple Maps screenshot #12: top-left compact Liquid Glass status badge.
+  Widget _buildTopLeftStatusPill() {
+    return GestureDetector(
+      onTap: _ble.isScanning
+          ? null
+          : _ble.isConnected
+              ? () {
+                  AppHaptics.light();
+                  _ble.disconnect();
+                }
+              : () {
+                  AppHaptics.medium();
+                  _ble.scanAndConnect();
+                },
+      child: AppleGlassSurface(
+        borderRadius: 999,
+        blur: 24,
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _ble.isConnected
+                  ? Icons.bluetooth_connected_rounded
+                  : _ble.isScanning
+                      ? Icons.bluetooth_searching_rounded
+                      : Icons.bluetooth_rounded,
+              size: 14,
+              color: _ble.isConnected
+                  ? const Color(0xFF34C759)
+                  : _ble.isScanning
+                      ? _orange
+                      : const Color(0xFF007AFF),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              _ble.isConnected
+                  ? 'Live'
+                  : _ble.isScanning
+                      ? 'Find'
+                      : 'Connect',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+                color: Color(0xFF1C1C1E),
               ),
             ),
           ],
         ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 14),
-            child: InkWell(
-              onTap: _ble.isScanning
-                  ? null
-                  : _ble.isConnected
-                      ? () {
-                          AppHaptics.light();
-                          _ble.disconnect();
-                        }
-                      : () {
-                          AppHaptics.medium();
-                          _ble.scanAndConnect();
-                        },
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-                decoration: BoxDecoration(
-                  gradient: _ble.isConnected
-                      ? const LinearGradient(
-                          colors: [Color(0xFFECFDF5), Color(0xFFD1FAE5)],
-                        )
-                      : const LinearGradient(
-                          colors: [Color(0xFFEFF6FF), Color(0xFFDBEAFE)],
+      ),
+    );
+  }
+
+  /// Exact Apple Maps screenshot #12 circular profile/places shortcut button.
+  Widget _buildPlaceCircle({
+    required IconData icon,
+    required Color bg,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+    Color iconColor = Colors.white,
+  }) {
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
+              child: Icon(icon, size: 30, color: iconColor),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF1C1C1E),
+              ),
+            ),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: Color(0xFF8E8E93),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Exact Apple Maps screenshot #12 bottom Liquid Glass Explore sheet
+  /// with 3 real iOS swipe detents:
+  ///   0 = collapsed (search bar only, ~85% map)
+  ///   1 = medium (search + Places + Recents — screenshot #12 default)
+  ///   2 = expanded (adds Display Zoom & 2D/3D controls)
+  Widget _buildExploreSheet() {
+    final lastTrip = _usage.trips.isNotEmpty ? _usage.trips.first : null;
+    final showPlaces = _exploreDetent >= 1;
+    final showExpandedPod = _exploreDetent >= 2 || _showZoomDrawer;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onVerticalDragUpdate: (d) {
+        setState(() {
+          final raw = _exploreDragDy + d.delta.dy;
+          // Soft iOS rubber-band damping past min/max detents.
+          if ((_exploreDetent == 2 && raw < 0) || (_exploreDetent == 0 && raw > 0)) {
+            _exploreDragDy = raw * 0.25;
+          } else {
+            _exploreDragDy = raw.clamp(-140.0, 140.0);
+          }
+        });
+      },
+      onVerticalDragEnd: (d) {
+        final v = d.primaryVelocity ?? 0;
+        final dy = _exploreDragDy;
+        int next = _exploreDetent;
+        if (v < -220 || dy < -45) {
+          next = (_exploreDetent + 1).clamp(0, 2);
+        } else if (v > 220 || dy > 45) {
+          next = (_exploreDetent - 1).clamp(0, 2);
+        }
+        setState(() {
+          _exploreDragDy = 0.0;
+          if (next != _exploreDetent) {
+            AppHaptics.tick();
+            _exploreDetent = next;
+            _showZoomDrawer = next == 2;
+          }
+        });
+      },
+      onVerticalDragCancel: () => setState(() => _exploreDragDy = 0.0),
+      child: AnimatedContainer(
+        duration: _exploreDragDy == 0 ? const Duration(milliseconds: 260) : Duration.zero,
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.translationValues(0, _exploreDragDy * 0.45, 0),
+        child: AppleGlassSurface(
+          borderRadius: 34,
+          blur: 30,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    AppHaptics.tick();
+                    setState(() {
+                      _exploreDetent = (_exploreDetent + 1) % 3;
+                      _showZoomDrawer = _exploreDetent == 2;
+                    });
+                  },
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 4),
+                    child: AppleGrabber(margin: EdgeInsets.only(bottom: 6)),
+                  ),
+                ),
+                // Search capsule + circular profile avatar button (exact screenshot #12!)
+                Row(
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  onTap: () {
+                    AppHaptics.tick();
+                    setState(() => _searchExpanded = true);
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _searchFocus.requestFocus();
+                    });
+                  },
+                  child: Container(
+                    height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: const Color.fromRGBO(118, 118, 128, 0.12),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.search_rounded, color: Color(0xFF1C1C1E), size: 20),
+                        SizedBox(width: 8),
+                        Text(
+                          'MotoMaps',
+                          style: TextStyle(
+                            color: Color(0xFF8E8E93),
+                            fontSize: 16,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: _ble.isConnected
-                        ? AppColors.emeraldAccent.withValues(alpha: 0.35)
-                        : AppColors.primaryBlue.withValues(alpha: 0.28),
+                        Spacer(),
+                        Icon(Icons.mic_none_rounded, color: Color(0xFF3A3A3C), size: 19),
+                      ],
+                    ),
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _ble.isConnected
-                          ? Icons.bluetooth_connected_rounded
-                          : _ble.isScanning
-                              ? Icons.bluetooth_searching_rounded
-                              : Icons.bluetooth_rounded,
-                      size: 16,
-                      color: _ble.isConnected ? AppColors.emeraldAccent : AppColors.primaryBlue,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      _ble.isConnected
-                          ? 'Connected'
-                          : _ble.isScanning
-                              ? 'Scanning'
-                              : 'Connect',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: _ble.isConnected ? AppColors.emeraldAccent : AppColors.primaryBlue,
+              ),
+              const SizedBox(width: 10),
+              GestureDetector(
+                onTap: _openProfileSheet,
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1.5),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color.fromRGBO(0, 0, 0, 0.10),
+                        blurRadius: 8,
+                        offset: Offset(0, 2),
                       ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.asset(
+                    'assets/images/motomaps_logo.png',
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      color: const Color(0xFF007AFF),
+                      child: const Icon(Icons.person_rounded, color: Colors.white, size: 22),
                     ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: LiquidNavBar(
-        selectedIndex: _tab.index,
-        onSelect: (idx) => setState(() => _tab = _AppTab.values[idx]),
-      ),
-      body: Stack(
-        children: [
-          // Luminous H2O ambient ice-blue backdrop washes
-          Positioned(
-            top: -80,
-            right: -60,
-            child: IgnorePointer(
-              child: Container(
-                width: 260,
-                height: 260,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [
-                      AppColors.skyHighlight.withValues(alpha: 0.16),
-                      Colors.transparent,
-                    ],
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-          Positioned(
-            bottom: 80,
-            left: -80,
-            child: IgnorePointer(
-              child: Container(
-                width: 240,
-                height: 240,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [
-                      AppColors.primaryBlue.withValues(alpha: 0.10),
-                      Colors.transparent,
-                    ],
-                  ),
-                ),
+
+          if (showExpandedPod) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.78),
+                borderRadius: BorderRadius.circular(20),
               ),
-            ),
-          ),
-          SafeArea(
-            bottom: false,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 108),
               child: Column(
                 children: [
-                  if (_tab == _AppTab.settings)
-                    SettingsTab(
-                      ble: _ble,
-                      usage: _usage,
-                      locationPerm: _locationPerm,
-                      googleMapsKey: _googleMapsKey,
-                      subscriptionActive: _subscriptionActive,
-                      autoStartOnLink: _autoStartOnLink,
-                      autoReroute: _autoReroute,
-                      tftDarkMode: _tftDarkMode,
-                      showSummaryEvery5Min: _showSummaryEvery5Min,
-                      hapticsEnabled: _hapticsEnabled,
-                      lastSentRleBytes: _lastSentRleBytes,
-                      onOpenLocationSettings: _ensureAlwaysLocationDialog,
-                      onSaveApiKey: (k) {
-                        setState(() {
-                          _googleMapsKey = k;
-                          _errorText = null;
-                        });
-                        _saveApiKey(k);
-                      },
-                      onSubscriptionChanged: (v) {
-                        setState(() {
-                          _subscriptionActive = v;
-                          _errorText = null;
-                        });
-                        _saveBoolPref('google_subscription_active', v);
-                      },
-                      onAutoStartChanged: (v) {
-                        setState(() => _autoStartOnLink = v);
-                        _saveBoolPref('auto_start_link', v);
-                      },
-                      onAutoRerouteChanged: (v) {
-                        setState(() => _autoReroute = v);
-                        _saveBoolPref('auto_reroute', v);
-                      },
-                      onTftDarkModeChanged: (v) {
-                        setState(() => _tftDarkMode = v);
-                        _saveBoolPref('tft_dark_mode', v);
-                        _renderAndMaybeSend(forceSend: true);
-                      },
-                      onShowSummaryChanged: (v) {
-                        setState(() => _showSummaryEvery5Min = v);
-                        _saveBoolPref('show_summary_5min', v);
-                        _renderAndMaybeSend(forceSend: true);
-                      },
-                      onHapticsChanged: (v) {
-                        AppHaptics.enabled = v;
-                        setState(() => _hapticsEnabled = v);
-                        _saveBoolPref('haptics_enabled', v);
-                      },
-                      onResetZoom: () => _setTftZoom(0.72, immediateSend: true),
-                      onResendFrame: () => _renderAndMaybeSend(forceSend: true),
-                      onResetAll: _resetAllSettings,
-                      onUsageChanged: () => setState(() {}),
-                    )
-                  else ...[
-                  // Frosted H2O destination search bar
-                  GlassmorphicCard(
-                    padding: EdgeInsets.zero,
-                    borderRadius: 18,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _podStatusShort,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _secondary),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: const Color.fromRGBO(118, 118, 128, 0.12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _ZoomPill(label: '2D', selected: !_tftBuildings3d, onTap: () => _setBuildings3d(false)),
+                            _ZoomPill(label: '3D', selected: _tftBuildings3d, onTap: () => _setBuildings3d(true)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  _buildZoomControls(),
+                ],
+              ),
+            ),
+          ],
+
+          if (showPlaces) ...[
+          const SizedBox(height: 14),
+          // "Places >" row (exact screenshot #12!)
+          const Row(
+            children: [
+              Text(
+                'Places',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: Color(0xFF1C1C1E)),
+              ),
+              SizedBox(width: 2),
+              Icon(Icons.chevron_right_rounded, size: 18, color: Color(0xFF8E8E93)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildPlaceCircle(
+                icon: Icons.work_rounded,
+                bg: const Color(0xFF8D6E63),
+                title: _workLabel,
+                subtitle: _workPoint != null ? 'Saved' : 'Tap to set',
+                onTap: () => _handlePlaceShortcut('work'),
+              ),
+              _buildPlaceCircle(
+                icon: Icons.home_rounded,
+                bg: const Color(0xFF00B4D8),
+                title: _homeLabel,
+                subtitle: _homePoint != null ? 'Saved' : 'Tap to set',
+                onTap: () => _handlePlaceShortcut('home'),
+              ),
+              _buildPlaceCircle(
+                icon: Icons.add_rounded,
+                bg: const Color.fromRGBO(118, 118, 128, 0.16),
+                iconColor: const Color(0xFF007AFF),
+                title: 'Add',
+                subtitle: 'Save spot',
+                onTap: _openAddPlacePrompt,
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 14),
+          // "Recents >" row (exact screenshot #12!)
+          const Row(
+            children: [
+              Text(
+                'Recents',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: Color(0xFF1C1C1E)),
+              ),
+              SizedBox(width: 2),
+              Icon(Icons.chevron_right_rounded, size: 18, color: Color(0xFF8E8E93)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color.fromRGBO(118, 118, 128, 0.09),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: InkWell(
+              onTap: () {
+                if (lastTrip != null) {
+                  _runNearbySearch(lastTrip.destination);
+                } else {
+                  setState(() => _searchExpanded = true);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _searchFocus.requestFocus();
+                  });
+                }
+              },
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF636366),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.turn_right_rounded, color: Colors.white, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          lastTrip != null ? lastTrip.destination : 'Start a Ride',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1C1C1E),
+                          ),
+                        ),
+                        Text(
+                          lastTrip != null
+                              ? '${lastTrip.distanceKm.toStringAsFixed(1)} km • ~${lastTrip.estimatedMah.toStringAsFixed(0)} mAh'
+                              : 'Search any place or open a Maps link',
+                          style: const TextStyle(fontSize: 12.5, color: Color(0xFF8E8E93)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.more_horiz_rounded, color: Color(0xFF636366)),
+                ],
+              ),
+            ),
+          ),
+
+          if (_errorText != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _errorText!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: _red, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ] else if (_locationPerm != LocationPermission.always) ...[
+            const SizedBox(height: 8),
+            InkWell(
+              onTap: () {
+                AppHaptics.light();
+                _ensureAlwaysLocationDialog();
+              },
+              child: const Row(
+                children: [
+                  Icon(Icons.location_on_outlined, color: _orange, size: 14),
+                  SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      'Enable "Allow all the time" for locked-screen riding',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF92400E)),
+                    ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, color: _orange, size: 16),
+                ],
+              ),
+            ),
+          ],
+          ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Exact Apple Maps screenshots #10 & #11: Search + Find Nearby sheet.
+  Widget _buildSearchSheet(BuildContext context) {
+    final topPad = MediaQuery.paddingOf(context).top;
+    const categories = [
+      ('Petrol Pumps', Icons.local_gas_station_rounded, Color(0xFF007AFF)),
+      ('Hotels', Icons.hotel_rounded, Color(0xFFAF52DE)),
+      ('Railway Stations', Icons.train_rounded, Color(0xFF007AFF)),
+      ('Metro Station', Icons.subway_rounded, Color(0xFF32ADE6)),
+      ('Restaurants', Icons.restaurant_rounded, Color(0xFFFF9500)),
+      ('Fast Food', Icons.fastfood_rounded, Color(0xFFFF9500)),
+      ('Parking', Icons.local_parking_rounded, Color(0xFF007AFF)),
+    ];
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onVerticalDragUpdate: (d) {
+        if (d.delta.dy > 0 || _searchDragDy > 0) {
+          setState(() => _searchDragDy = (_searchDragDy + d.delta.dy).clamp(0.0, 420.0));
+        }
+      },
+      onVerticalDragEnd: (d) {
+        final v = d.primaryVelocity ?? 0;
+        final dismiss = v > 420 || _searchDragDy > 110;
+        setState(() => _searchDragDy = 0.0);
+        if (dismiss) {
+          AppHaptics.tick();
+          FocusScope.of(context).unfocus();
+          setState(() {
+            _searchExpanded = false;
+            _results = [];
+          });
+        }
+      },
+      onVerticalDragCancel: () => setState(() => _searchDragDy = 0.0),
+      child: AnimatedContainer(
+        duration: _searchDragDy == 0 ? const Duration(milliseconds: 260) : Duration.zero,
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.translationValues(0, _searchDragDy, 0),
+        margin: EdgeInsets.only(top: topPad + 28),
+        child: AppleGlassSurface(
+          borderRadius: 34,
+          blur: 32,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const AppleGrabber(margin: EdgeInsets.only(bottom: 10)),
+            Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: const Color.fromRGBO(118, 118, 128, 0.12),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
                     child: TextField(
                       controller: _searchCtrl,
+                      focusNode: _searchFocus,
                       onChanged: _onSearchChanged,
                       onSubmitted: _runSearch,
-                      style: const TextStyle(color: _ink, fontSize: 15, fontWeight: FontWeight.w500),
+                      style: const TextStyle(color: _ink, fontSize: 16, fontWeight: FontWeight.w500),
                       decoration: InputDecoration(
-                        hintText: 'Search destination',
-                        hintStyle: const TextStyle(color: _tertiary, fontSize: 15),
-                        prefixIcon: const Icon(Icons.search_rounded, color: _blue, size: 21),
+                        hintText: 'MotoMaps',
+                        hintStyle: const TextStyle(color: Color(0xFF8E8E93), fontSize: 16),
+                        prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF1C1C1E), size: 20),
                         suffixIcon: _searching || _loadingRoute
                             ? const Padding(
-                                padding: EdgeInsets.all(13),
+                                padding: EdgeInsets.all(12),
                                 child: SizedBox(
                                   width: 18,
                                   height: 18,
@@ -1534,402 +2078,326 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               )
                             : _searchCtrl.text.isNotEmpty
                                 ? IconButton(
-                                    icon: const Icon(Icons.cancel_rounded, color: _tertiary, size: 19),
+                                    icon: const Icon(Icons.cancel_rounded, color: Color(0xFF1C1C1E), size: 19),
                                     onPressed: () {
                                       AppHaptics.tick();
-                                      FocusScope.of(context).unfocus();
                                       _clearRouteAndAddress();
                                     },
                                   )
-                                : null,
+                                : const Icon(Icons.mic_none_rounded, color: Color(0xFF3A3A3C), size: 19),
                         border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(vertical: 15),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 11),
                       ),
                     ),
                   ),
-
-                  // Autocomplete dropdown
-                  if (_results.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    GlassmorphicCard(
-                      padding: EdgeInsets.zero,
-                      borderRadius: 20,
-                      child: Column(
-                        children: [
-                          for (int i = 0; i < _results.length; i++) ...[
-                            if (i > 0) const Divider(indent: 48),
-                            ListTile(
-                              dense: true,
-                              leading: const Icon(Icons.location_on_rounded, color: _blue, size: 20),
-                              title: Text(
-                                _results[i].title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: _ink,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 14,
+                ),
+                const SizedBox(width: 10),
+                AppleCircleButton(
+                  icon: Icons.close_rounded,
+                  size: 40,
+                  onTap: () {
+                    FocusScope.of(context).unfocus();
+                    setState(() {
+                      _searchExpanded = false;
+                      _results = [];
+                    });
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Expanded(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  if (n is OverscrollNotification && n.overscroll < 0 && n.metrics.pixels <= 0) {
+                    setState(() => _searchDragDy = (_searchDragDy - n.overscroll).clamp(0.0, 420.0));
+                  } else if (n is ScrollEndNotification && _searchDragDy > 0) {
+                    final dismiss = _searchDragDy > 80;
+                    setState(() => _searchDragDy = 0.0);
+                    if (dismiss) {
+                      AppHaptics.tick();
+                      FocusScope.of(context).unfocus();
+                      setState(() {
+                        _searchExpanded = false;
+                        _results = [];
+                      });
+                    }
+                  }
+                  return false;
+                },
+                child: SingleChildScrollView(
+                  physics: const ClampingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                  child: _results.isNotEmpty
+                      ? Material(
+                          color: Colors.white.withValues(alpha: 0.92),
+                          borderRadius: BorderRadius.circular(24),
+                          clipBehavior: Clip.antiAlias,
+                          child: Column(
+                            children: [
+                              for (int i = 0; i < _results.length; i++) ...[
+                                if (i > 0) const Divider(height: 1, indent: 60),
+                                ListTile(
+                                  leading: const CircleAvatar(
+                                    radius: 17,
+                                    backgroundColor: Color(0xFF007AFF),
+                                    child: Icon(Icons.location_on_rounded, color: Colors.white, size: 18),
+                                  ),
+                                  title: Text(
+                                    _results[i].title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: _ink, fontWeight: FontWeight.w600, fontSize: 15.5),
+                                  ),
+                                  subtitle: Text(
+                                    _results[i].subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13, color: Color(0xFF8E8E93)),
+                                  ),
+                                  onTap: () {
+                                    AppHaptics.light();
+                                    _selectDestination(_results[i]);
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Padding(
+                              padding: EdgeInsets.only(left: 4, bottom: 10),
+                              child: Text(
+                                'Find Nearby',
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.3,
+                                  color: Color(0xFF1C1C1E),
                                 ),
                               ),
-                              subtitle: Text(
-                                _results[i].subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12, color: _tertiary),
-                              ),
-                              onTap: () {
-                                AppHaptics.light();
-                                _selectDestination(_results[i]);
-                              },
                             ),
-                          ],
+                            Material(
+                              color: Colors.white.withValues(alpha: 0.92),
+                              borderRadius: BorderRadius.circular(24),
+                              clipBehavior: Clip.antiAlias,
+                              child: Column(
+                              children: [
+                                for (int i = 0; i < categories.length; i++) ...[
+                                  if (i > 0) const Divider(height: 1, indent: 58),
+                                  ListTile(
+                                    leading: CircleAvatar(
+                                      radius: 16,
+                                      backgroundColor: categories[i].$3.withValues(alpha: 0.14),
+                                      child: Icon(categories[i].$2, color: categories[i].$3, size: 18),
+                                    ),
+                                    title: Text(
+                                      categories[i].$1,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF1C1C1E),
+                                      ),
+                                    ),
+                                    onTap: () => _runNearbySearch(categories[i].$1),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      ),
+    );
+  }
 
-                  // Subtle action banners only when attention is needed
-                  if (_locationPerm != LocationPermission.always) ...[
-                    const SizedBox(height: 10),
-                    InkWell(
-                      onTap: () {
-                        AppHaptics.light();
-                        _ensureAlwaysLocationDialog();
-                      },
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFFBEB),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFFFDE68A)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.location_on_outlined, color: _orange, size: 17),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _locationPerm == LocationPermission.whileInUse
-                                    ? 'Enable "Allow all the time" for locked-screen riding'
-                                    : 'Turn on Location access to track your ride',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFF92400E),
-                                ),
-                              ),
-                            ),
-                            const Icon(Icons.chevron_right_rounded, color: _orange, size: 18),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+  /// Find the step immediately AFTER the current maneuver for Apple Maps' "Then" row.
+  RouteStep? _findThenStep(ActiveRoute? r, RouteProgress? prog) {
+    if (r == null || prog == null || r.steps.length < 2) return null;
+    for (int i = 0; i < r.steps.length - 1; i++) {
+      if (r.steps[i].turn == prog.nextTurn &&
+          r.steps[i].streetName == prog.nextStreetName) {
+        return r.steps[i + 1];
+      }
+    }
+    return null;
+  }
 
-                  if (_googleMapsKey.isEmpty) ...[
-                    const SizedBox(height: 8),
-                    InkWell(
-                      onTap: () {
-                        AppHaptics.tick();
-                        setState(() => _tab = _AppTab.settings);
-                      },
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: AppColors.iceBlueSurface,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFFBFDBFE)),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.key_rounded, color: _blue, size: 16),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Add your Google Maps API Key in Settings',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.darkBlue,
-                                ),
-                              ),
-                            ),
-                            Icon(Icons.chevron_right_rounded, color: _blue, size: 18),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+  @override
+  Widget build(BuildContext context) {
+    final route = _route;
+    final prog = route != null ? _routing.computeProgress(route, _riderPos) : null;
+    final (mapRiderPos, mapHeadingDeg) = _snappedRiderForPhoneMap(route);
+    final topPad = MediaQuery.paddingOf(context).top;
+    final botPad = MediaQuery.paddingOf(context).bottom;
+    final thenStep = _navigating ? _findThenStep(route, prog) : null;
 
-                  if (_errorText != null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF1F2),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0xFFFECDD3)),
-                      ),
-                      child: Text(
-                        _errorText!,
-                        style: const TextStyle(color: _red, fontSize: 12, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
+    // Exact clearance so map floating controls hover cleanly above the active sheet.
+    final double mapBottomOffset;
+    if (_navigating) {
+      mapBottomOffset = (_navSheetExpanded ? 365.0 : 126.0) + botPad + 16.0;
+    } else if (route != null) {
+      mapBottomOffset = (_showZoomDrawer ? 395.0 : 300.0) + botPad + 16.0;
+    } else {
+      final base = _exploreDetent == 0
+          ? 78.0
+          : _exploreDetent == 1
+              ? 305.0
+              : 420.0;
+      mapBottomOffset = base + botPad + 16.0;
+    }
 
-                  const SizedBox(height: 14),
-
-                  // Single unified live map (MapLibre 3D default, toggleable to Google Maps)
-                  if (_tab == _AppTab.map) ...[
-                    if (_useMapLibre3d || kIsWeb)
-                      MapLibre3dMap(
-                        route: _routeForDisplay(_route),
+    return Scaffold(
+      backgroundColor: _navigating ? const Color(0xFF0E1520) : const Color(0xFFEAF2FA),
+      resizeToAvoidBottomInset: true,
+      body: Stack(
+        children: [
+          // 1. Full-bleed edge-to-edge live map (light in explore/directions, dark in nav!)
+          Positioned.fill(
+            child: (_useMapLibre3d || kIsWeb)
+                ? MapLibre3dMap(
+                    route: _routeForDisplay(route),
+                    riderPosition: mapRiderPos,
+                    headingDeg: mapHeadingDeg,
+                    fullBleed: true,
+                    topInset: topPad,
+                    topBannerOffset: thenStep != null ? 156.0 : 114.0,
+                    bottomOverlayOffset: mapBottomOffset,
+                    rerouting: _rerouting,
+                    arrived: prog?.arrived ?? false,
+                    navigating: _navigating,
+                    remainingMeters: prog?.remainingMeters ?? double.infinity,
+                    is3d: _tftBuildings3d,
+                    on3dChanged: _setBuildings3d,
+                    onRecenterGps: _recenterToExactLocation,
+                    onSwitchToGoogle: () {
+                      setState(() => _useMapLibre3d = false);
+                      _saveBoolPref('phone_map_use_maplibre', false);
+                    },
+                  )
+                : Stack(
+                    children: [
+                      LiveTrackingMap(
+                        route: _routeForDisplay(route),
                         riderPosition: mapRiderPos,
                         headingDeg: mapHeadingDeg,
-                        height: 460,
+                        height: MediaQuery.sizeOf(context).height,
                         rerouting: _rerouting,
                         arrived: prog?.arrived ?? false,
                         navigating: _navigating,
                         remainingMeters: prog?.remainingMeters ?? double.infinity,
-                        is3d: _tftBuildings3d,
-                        on3dChanged: _setBuildings3d,
-                        onRecenterGps: _recenterToExactLocation,
-                        onSwitchToGoogle: () {
-                          setState(() => _useMapLibre3d = false);
-                          _saveBoolPref('phone_map_use_maplibre', false);
-                        },
-                      )
-                    else
-                      Stack(
-                        children: [
-                          LiveTrackingMap(
-                            route: _routeForDisplay(_route),
-                            riderPosition: mapRiderPos,
-                            headingDeg: mapHeadingDeg,
-                            height: 460,
-                            rerouting: _rerouting,
-                            arrived: prog?.arrived ?? false,
-                            navigating: _navigating,
-                            remainingMeters: prog?.remainingMeters ?? double.infinity,
-                          ),
-                          Positioned(
-                            top: 12,
-                            left: 98,
-                            child: Material(
-                              color: Colors.white.withValues(alpha: 0.94),
-                              borderRadius: BorderRadius.circular(20),
-                              elevation: 1.5,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(20),
-                                onTap: () {
-                                  AppHaptics.tick();
-                                  setState(() => _useMapLibre3d = true);
-                                  _saveBoolPref('phone_map_use_maplibre', true);
-                                },
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  child: Text(
-                                    '3D Map',
-                                    style: TextStyle(
-                                      color: AppColors.primaryBlue,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
+                      ),
+                      Positioned(
+                        top: topPad + 12,
+                        right: 12,
+                        child: AppleGlassSurface(
+                          borderRadius: 999,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () {
+                              AppHaptics.tick();
+                              setState(() => _useMapLibre3d = true);
+                              _saveBoolPref('phone_map_use_maplibre', true);
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              child: Text(
+                                '3D Map',
+                                style: TextStyle(color: _blue, fontSize: 12, fontWeight: FontWeight.w700),
                               ),
                             ),
                           ),
-                        ],
+                        ),
                       ),
-                    const SizedBox(height: 12),
-                    _card(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  _locating
-                                      ? 'Finding your location...'
-                                      : _ble.isConnected
-                                          ? 'Pod live • ${(_lastSentRleBytes / 1024).toStringAsFixed(1)} KB • ${_ble.lastTransferMs} ms'
-                                          : 'Pod disconnected • ${(_lastSentRleBytes / 1024).toStringAsFixed(1)} KB',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: _secondary,
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.all(3),
-                                decoration: BoxDecoration(
-                                  color: AppColors.surfaceSubtle,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: AppColors.glassBorder),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    _ZoomPill(
-                                      label: '2D',
-                                      selected: !_tftBuildings3d,
-                                      onTap: () {
-                                        AppHaptics.tick();
-                                        _setBuildings3d(false);
-                                      },
-                                    ),
-                                    const SizedBox(width: 2),
-                                    _ZoomPill(
-                                      label: '3D',
-                                      selected: _tftBuildings3d,
-                                      onTap: () {
-                                        AppHaptics.tick();
-                                        _setBuildings3d(true);
-                                      },
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          const Divider(),
-                          const SizedBox(height: 10),
-                          _buildZoomControls(),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                  ],
+                    ],
+                  ),
+          ),
 
-                  // Clean route & navigation action card
-                  if (_route != null && prog != null)
-                    _card(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  _route!.destinationName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w700,
-                                    color: _ink,
-                                    letterSpacing: -0.2,
-                                  ),
-                                ),
-                              ),
-                              Text(
-                                '${(prog.remainingSeconds / 60).ceil()} min',
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w800,
-                                  color: _blue,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _rerouting
-                                ? 'Rerouting...'
-                                : prog.arrived
-                                    ? 'Arrived • ${MapFrameEncoder.formatClockEta(0)}'
-                                    : '${(prog.remainingMeters / 1000).toStringAsFixed(1)} km left  •  ETA ${MapFrameEncoder.formatClockEta(prog.remainingSeconds)}',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: _rerouting ? _orange : _secondary,
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: GestureDetector(
-                                  onTap: _navigating ? _stopNavigation : _startNavigation,
-                                  child: Container(
-                                    height: 48,
-                                    decoration: BoxDecoration(
-                                      gradient: _navigating
-                                          ? const LinearGradient(
-                                              colors: [Color(0xFFF43F5E), Color(0xFFE11D48)],
-                                            )
-                                          : AppColors.liquidGradient,
-                                      borderRadius: BorderRadius.circular(16),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: (_navigating ? _red : _blue)
-                                              .withValues(alpha: 0.30),
-                                          blurRadius: 14,
-                                          offset: const Offset(0, 5),
-                                        ),
-                                      ],
-                                    ),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Icon(
-                                          _navigating
-                                              ? Icons.stop_rounded
-                                              : Icons.navigation_rounded,
-                                          color: Colors.white,
-                                          size: 18,
-                                        ),
-                                        const SizedBox(width: 7),
-                                        Text(
-                                          _navigating ? 'Stop' : 'Start Navigation',
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              _SecondaryActionButton(
-                                icon: Icons.alt_route_rounded,
-                                tooltip: 'Reroute',
-                                color: AppColors.midnightNavy,
-                                onTap: _triggerReroute,
-                              ),
-                              const SizedBox(width: 8),
-                              _SecondaryActionButton(
-                                icon: Icons.traffic_rounded,
-                                tooltip: _showLiveTraffic ? 'Hide live traffic colors' : 'Show live traffic colors',
-                                color: _showLiveTraffic && (_route?.hasLiveTraffic ?? false) ? _blue : _secondary,
-                                backgroundColor: _showLiveTraffic && (_route?.hasLiveTraffic ?? false)
-                                    ? AppColors.iceBlueSurface
-                                    : AppColors.surfaceSubtle,
-                                onTap: _toggleTraffic,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
+          // 2. Top chrome: Dark maneuver banner in active nav (screenshots #1 & #7) OR status pill (screenshot #12)
+          if (_navigating && route != null && prog != null)
+            Positioned(
+              top: topPad + 8,
+              left: 10,
+              right: 10,
+              child: AppleNavTopBanner(
+                prog: prog,
+                route: route,
+                rerouting: _rerouting,
+                thenStreet: thenStep?.streetName,
+                thenTurn: thenStep?.turn,
+              ),
+            )
+          else if (!_searchExpanded)
+            Positioned(
+              top: topPad + 10,
+              left: 12,
+              child: _buildTopLeftStatusPill(),
+            ),
+
+          // 3. Bottom-left circular zoom/pod button matching screenshot #12's Binoculars button
+          if (!_navigating && !_searchExpanded)
+            Positioned(
+              left: 12,
+              bottom: mapBottomOffset,
+              child: AppleCircleButton(
+                icon: _showZoomDrawer ? Icons.close_rounded : Icons.zoom_in_rounded,
+                size: 44,
+                tooltip: 'Display zoom & 2D/3D',
+                onTap: () => setState(() => _showZoomDrawer = !_showZoomDrawer),
               ),
             ),
-          ),
+
+          // 4. Bottom sheet for the active state (exact screenshot match!)
+          if (_searchExpanded && route == null)
+            Positioned.fill(child: _buildSearchSheet(context))
+          else
+            Positioned(
+              left: 10,
+              right: 10,
+              bottom: botPad + 10,
+              child: _navigating && route != null && prog != null
+                  ? AppleNavBottomSheet(
+                      prog: prog,
+                      route: route,
+                      expanded: _navSheetExpanded,
+                      is3d: _tftBuildings3d,
+                      trafficOn: _showLiveTraffic,
+                      podStatus: _podStatusShort,
+                      showZoom: _showZoomDrawer,
+                      zoomControls: _buildZoomControls(),
+                      onToggleExpand: () => setState(() => _navSheetExpanded = !_navSheetExpanded),
+                      onReroute: _triggerReroute,
+                      onToggleTraffic: _toggleTraffic,
+                      on3dChanged: _setBuildings3d,
+                      onToggleZoom: () => setState(() => _showZoomDrawer = !_showZoomDrawer),
+                      onEndRoute: _stopNavigation,
+                    )
+                  : route != null && prog != null
+                      ? AppleDirectionsSheet(
+                          route: route,
+                          prog: prog,
+                          rerouting: _rerouting,
+                          is3d: _tftBuildings3d,
+                          trafficOn: _showLiveTraffic,
+                          podStatus: _podStatusShort,
+                          showZoom: _showZoomDrawer,
+                          zoomControls: _buildZoomControls(),
+                          onClose: _clearRouteAndAddress,
+                          onGo: _startNavigation,
+                          onReroute: _triggerReroute,
+                          onToggleTraffic: _toggleTraffic,
+                          on3dChanged: _setBuildings3d,
+                          onToggleZoom: () => setState(() => _showZoomDrawer = !_showZoomDrawer),
+                        )
+                      : _buildExploreSheet(),
+            ),
         ],
       ),
     );
@@ -1967,43 +2435,6 @@ class _ZoomPill extends StatelessWidget {
             fontWeight: FontWeight.w600,
             color: selected ? Colors.white : AppColors.textSecondary,
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SecondaryActionButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final Color color;
-  final Color backgroundColor;
-  final VoidCallback onTap;
-
-  const _SecondaryActionButton({
-    required this.icon,
-    required this.tooltip,
-    required this.color,
-    this.backgroundColor = AppColors.surfaceSubtle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: backgroundColor,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.glassBorder, width: 0.8),
-          ),
-          child: Icon(icon, color: color, size: 20),
         ),
       ),
     );

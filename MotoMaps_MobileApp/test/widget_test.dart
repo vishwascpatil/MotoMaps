@@ -951,4 +951,49 @@ void main() {
       isFalse,
     );
   });
+
+  testWidgets('Apple Maps sheets support swipe up/down detents and swipe-down dismiss', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MotoMapsApp());
+    // Wait past splash screen to land on Explore HomeScreen.
+    await tester.pump(const Duration(milliseconds: 2200));
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Medium detent by default: Places & Recents visible, Display Zoom hidden.
+    expect(find.text('Places'), findsOneWidget);
+    expect(find.text('Recents'), findsOneWidget);
+    expect(find.text('Display Zoom'), findsNothing);
+
+    // Swipe UP on Explore sheet -> expands to detent 2 showing Display Zoom controls.
+    await tester.drag(find.text('Places'), const Offset(0, -120));
+    await tester.pumpAndSettle();
+    expect(find.text('Display Zoom'), findsOneWidget);
+
+    // Swipe DOWN -> collapses back to detent 1 (medium).
+    await tester.drag(find.text('Places'), const Offset(0, 120));
+    await tester.pumpAndSettle();
+    expect(find.text('Display Zoom'), findsNothing);
+    expect(find.text('Places'), findsOneWidget);
+
+    // Swipe DOWN again -> collapses to detent 0 (search bar only, ~85% map).
+    await tester.drag(find.text('Places'), const Offset(0, 120));
+    await tester.pumpAndSettle();
+    expect(find.text('Places'), findsNothing);
+
+    // Swipe UP from collapsed -> restores detent 1 (medium).
+    await tester.drag(find.text('MotoMaps'), const Offset(0, -120));
+    await tester.pumpAndSettle();
+    expect(find.text('Places'), findsOneWidget);
+
+    // Tap search bar -> opens Search sheet with Find Nearby.
+    await tester.tap(find.text('MotoMaps'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find Nearby'), findsOneWidget);
+
+    // Swipe DOWN on Search sheet -> dismisses cleanly back to Explore.
+    await tester.drag(find.text('Find Nearby'), const Offset(0, 180));
+    await tester.pumpAndSettle();
+    expect(find.text('Find Nearby'), findsNothing);
+    expect(find.text('Places'), findsOneWidget);
+  });
 }

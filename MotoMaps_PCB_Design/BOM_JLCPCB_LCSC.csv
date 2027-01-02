@@ -1,0 +1,30 @@
+Designator,Qty,Value / Part,Package / Footprint,Manufacturer / MPN,LCSC Part #,JLCPCB Class,Unit USD (100+),Unit USD (1k+),Circuit Block / Notes
+U1,1,ESP32-C3-MINI-1-N4 (4MB Flash PCB Ant),SMD-53 (13.2x16.6x2.4 mm),Espressif ESP32-C3-MINI-1-N4,C2838502,Extended,2.45,2.25,MCU + BLE 5.0 + native USB (replaces S3 + CH340 + XTAL + flash!)
+U2,1,TP4056 (Li-Ion 1A Charger),ESOP-8 (exposed pad),UMW TP4056,C725790,Extended,0.06,0.04,USB-C LiPo charger; set R3=2.4k for 500 mA (0.6C on 800 mAh)
+U3,1,AP2112K-3.3TRG1 (600mA LDO 250mV drop),SOT-23-5,Diodes Inc AP2112K-3.3TRG1,C51118,Basic,0.08,0.06,Direct 3.7V LiPo -> 3.3V (replaces MT3608 boost + AMS1117!)
+U4,1,USBLC6-2SC6 (USB ESD Array),SOT-23-6,Tech Public USBLC6-2SC6,C2827654,Extended,0.05,0.03,ESD protection for VBUS + USB_DN + USB_DP
+Q1,1,AO3401A (P-MOSFET -30V -4.2A),SOT-23,Tech Public AO3401A,C5122001,Basic/Ext,0.03,0.02,Power-path load sharing (prevents charge termination bug!)
+Q2,1,AO3400A (N-MOSFET 30V 5.8A),SOT-23,ElecSuper AO3400A,C5224194,Basic/Ext,0.03,0.02,Low-side PWM backlight driver (GPIO5 -> GC9A01 LEDK)
+D1,1,SS14 (1A 40V Schottky Diode),SMA (DO-214AC),MDD SS14,C2480,Basic,0.02,0.01,Power-path bypass from VBUS to VSYS
+J1,1,USB-C 16-Pin Receptacle (SMD R/A),USB-C-16P-SMD,HRO TYPE-C-31-M-12,C165948,Extended,0.14,0.10,Charging + native USB Serial/JTAG flashing (edge at -Y)
+J2,1,12-Pin 0.5mm FPC Connector (Bottom Contact),FPC-0.5-12P-SMD,Hong Cheng HC-FPC-0.5-12P-FH20,C19273928,Extended,0.11,0.08,Bare 1.28" GC9A01 round TFT FPC (verify panel contact side!)
+J3,1,LiPo Pads (BAT+/BAT-) or JST-PH 2.0 2P,2.5mm SMD pads / PH2.0-2P,JST S2B-PH-SM4-TB (optional DNP),C295747,Extended,0.00,0.00,Default $0.00 direct-solder pads; optional JST-PH for prototypes
+SW1,1,Tactile Switch (SMD Side/Compact),4x4 mm SMD,XKB TS-1187A-B-A-B,C318884,Basic,0.03,0.02,Dual-use USER + BOOT button (GPIO9 -> GND)
+SW2,1,Micro Tactile Switch (RST/EN),3x4 mm SMD (optional),XKB TS-1187B-A (or TP_EN pad),C692459,Extended,0.03,0.02,Optional hardware reset; can DNP and use TP_EN test pad
+LED1,1,0603 Red LED (Charging CHRG),0603,Everlight / KT-0603R,C2286,Basic,0.01,0.005,TP4056 pin 7 CHRG indicator (active low)
+LED2,1,0603 Green LED (Full STDBY),0603,Everlight / KT-0603G,C72043,Basic,0.01,0.005,TP4056 pin 6 STDBY indicator (active low)
+R1 R2,2,5.1 kOhm 1% (USB-C CC1 CC2),0402 or 0603,UNI-ROYAL 0603WAF5101T5E,C23186,Basic,0.003,0.002,MANDATORY so USB-C PD chargers output 5V!
+R3,1,2.4 kOhm 1% (TP4056 PROG),0603,UNI-ROYAL 0603WAF2401T5E,C22959,Basic,0.003,0.002,Sets charge current to ~500 mA (0.62C for 800 mAh LiPo)
+R4 R5 R6 R7 R8 R9,6,10 kOhm 1% (Pull-ups / Pull-downs),0603,UNI-ROYAL 0603WAF1002T5E,C25804,Basic,0.003,0.002,EN GPIO2 GPIO8 GPIO9 Q1-gate Q2-gate
+R10 R11,2,100 kOhm 1% (VBAT Divider),0603,UNI-ROYAL 0603WAF1003T5E,C25803,Basic,0.003,0.002,1:1 divider -> GPIO0 (ADC1_CH0) for live battery %
+R12 R13,2,1 kOhm 1% (LED Current Limit),0603,UNI-ROYAL 0603WAF1001T5E,C21190,Basic,0.003,0.002,CHRG + STDBY LED current (~2 mA low power)
+R14,1,100 Ohm 1% (BL MOSFET Gate),0603,UNI-ROYAL 0603WAF1000T5E,C22775,Basic,0.003,0.002,Damps ringing on GPIO5 PWM backlight gate
+R15,1,10 Ohm 1% (Backlight Current Trim),0603,UNI-ROYAL 0603WAF100JT5E,C22859,Basic,0.003,0.002,Optional tune for bare GC9A01 LEDK current (verify panel Vf!)
+C1 C2 C3,3,10 uF 10V X5R/X7R,0603 or 0805,Samsung CL21A106KAYNNNE,C15850,Basic,0.01,0.006,VBUS in + VBAT/VSYS bulk + 3V3 bulk
+C4,1,22 uF 10V X5R (3V3 Bulk near U1),0805,Samsung CL21A226MAQNNNE,C45783,Basic,0.02,0.01,Absorbs 300 mA BLE TX bursts on U1 pin 3
+C5,1,1 uF 16V X7R (EN Reset Delay),0603,Samsung CL10B105KB8NNNC,C28323,Basic,0.005,0.003,Power-on RC reset with R4 (10k + 1uF = 10ms)
+C6 C7 C8 C9,4,100 nF 16V X7R (Decoupling / ADC),0603,Samsung CL10B104KB8NNNC,C14663,Basic,0.003,0.002,U1 pin 3 + LCD VDD + VBAT_ADC filter + SW1 debounce (optional 10nF)
+,,,2-Layer Ø44mm Round FR-4 (1.6mm 1oz),Custom PCB Fab,JLCPCB-2L,Basic,0.20,0.12,Bare PCB only (excl. SMT setup); single-sided SMT on B.Cu!
+---,---,---,---,---,---,---,---,---,---
+EXT1,1,1.28" Round GC9A01 Bare FPC Panel,Ø35.6mm 12-pin 0.5mm FPC,Shenzhen / BuyDisplay / Elecrow,Off-board,External,2.10,1.35,Stuck flat on F.Cu w/ VHB foam; bare panel saves ~$2 vs breakout!
+EXT2,1,800 mAh 3.7V LiPo Pouch w/ PCM,42x25x6 mm (built-in DW01A),Generic 602542 / 502540 LiPo,Off-board,External,1.60,1.10,Confirm built-in protection PCB (PCM); solder leads to J3 pads

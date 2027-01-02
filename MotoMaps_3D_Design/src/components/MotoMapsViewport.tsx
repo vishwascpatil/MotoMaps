@@ -263,13 +263,13 @@ export const MotoMapsViewport = forwardRef<MotoMapsViewportHandle, MotoMapsViewp
         0.5,
         2500
       );
-      camera.position.set(135, 118, 145);
+      camera.position.set(105, 70, 110);
       cameraRef.current = camera;
 
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
       controls.dampingFactor = 0.07;
-      controls.target.set(0, 22, 0);
+      controls.target.set(0, -14, 0);
       controls.update();
       controlsRef.current = controls;
 
@@ -282,8 +282,8 @@ export const MotoMapsViewport = forwardRef<MotoMapsViewportHandle, MotoMapsViewp
       scene.add(fill);
       scene.add(new THREE.AmbientLight(0xffffff, 0.42));
 
-      const grid = new THREE.GridHelper(260, 26, 0x94a3b8, 0xcbd5e1);
-      grid.position.y = -48;
+      const grid = new THREE.GridHelper(180, 18, 0x94a3b8, 0xcbd5e1);
+      grid.position.y = -52.5;
       scene.add(grid);
       gridRef.current = grid;
 
@@ -293,12 +293,12 @@ export const MotoMapsViewport = forwardRef<MotoMapsViewportHandle, MotoMapsViewp
       scene.add(root);
       rootRef.current = root;
 
-      // Live round GC9A01 display dial overlay inside bezel
+      // Live round GC9A01 display dial overlay seated cleanly on display glass face
       const dialTex = createLiveDialTexture();
-      const dialGeo = new THREE.CircleGeometry(16.1, 64);
+      const dialGeo = new THREE.CircleGeometry(16.25, 64);
       const dialMat = new THREE.MeshBasicMaterial({ map: dialTex, side: THREE.DoubleSide });
       const dialMesh = new THREE.Mesh(dialGeo, dialMat);
-      dialMesh.position.set(0, 0, 76.05);
+      dialMesh.position.set(0, 0, 15.55);
       root.add(dialMesh);
       dialMeshRef.current = dialMesh;
 
@@ -394,26 +394,33 @@ export const MotoMapsViewport = forwardRef<MotoMapsViewportHandle, MotoMapsViewp
 
       const clipPlanes: THREE.Plane[] = [];
       if (clipAxis !== 'none') {
+        const expSpan = 40 * (explodeAmount / 100);
         const t = (clipPercent - 50) / 50; // -1..+1
-        if (clipAxis === 'x') clipPlanes.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), t * 50));
-        if (clipAxis === 'y') clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, 0, 1), t * 50));
-        if (clipAxis === 'z') clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, -1, 0), t * 55 + 15));
+        if (clipAxis === 'x') clipPlanes.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), t * 32));
+        if (clipAxis === 'y') clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, 0, 1), t * 32));
+        if (clipAxis === 'z') {
+          const zMin = -52 - expSpan * 0.9;
+          const zMax = 24 + expSpan;
+          const zCut = zMin + (clipPercent / 100) * (zMax - zMin);
+          clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, -1, 0), zCut));
+        }
       }
 
-      const displayPart = parts.find((p) => /06_Comp_GC9A01_Display/i.test(p.name));
+      const pcbPart = parts.find((p) => /03_Dummy_PCB/i.test(p.name));
       const dial = dialMeshRef.current;
       if (dial) {
-        const displayVisible =
+        const pcbMeta = pcbPart ? getMotoMapsPartMeta(pcbPart.name) : null;
+        const dialVisible =
           showLiveDial &&
-          Boolean(displayPart) &&
-          (viewMode === 'assembly' ? Boolean(displayPart?.visible) : selectedPartId === displayPart?.id);
-        dial.visible = displayVisible;
-        if (displayPart) {
+          Boolean(pcbPart) &&
+          (viewMode === 'assembly' ? Boolean(pcbPart?.visible) : selectedPartId === pcbPart?.id);
+        dial.visible = dialVisible;
+        if (pcbPart && pcbMeta) {
           const dz =
             viewMode === 'assembly'
-              ? getMotoMapsPartMeta(displayPart.name).explodeZ * (explodeAmount / 100)
-              : 0;
-          dial.position.set(0, 0, 76.05 + dz);
+              ? pcbMeta.baseZ + pcbMeta.explodeZ * (explodeAmount / 100) + 5.95
+              : 5.95;
+          dial.position.set(0, 0, dz);
           (dial.material as THREE.MeshBasicMaterial).clippingPlanes = clipPlanes;
         }
       }
@@ -436,8 +443,19 @@ export const MotoMapsViewport = forwardRef<MotoMapsViewportHandle, MotoMapsViewp
           mat.emissiveIntensity = 0.08;
         }
         const mesh = new THREE.Mesh(part.geometry, mat);
-        const dz = isSingle ? 0 : meta.explodeZ * (explodeAmount / 100);
-        mesh.position.set(part.transform.x, part.transform.y, part.transform.z + dz);
+        if (isSingle) {
+          mesh.position.set(part.transform.x, part.transform.y, part.transform.z);
+          mesh.rotation.set(0, 0, 0);
+        } else {
+          const dz = meta.explodeZ * (explodeAmount / 100);
+          mesh.position.set(
+            part.transform.x + meta.baseX,
+            part.transform.y + meta.baseY,
+            part.transform.z + meta.baseZ + dz
+          );
+          mesh.rotation.order = 'ZXY';
+          mesh.rotation.set(meta.baseRotX, meta.baseRotY, meta.baseRotZ);
+        }
         mesh.userData.partId = part.id;
         root.add(mesh);
 
@@ -451,6 +469,8 @@ export const MotoMapsViewport = forwardRef<MotoMapsViewportHandle, MotoMapsViewp
           });
           const lines = new THREE.LineSegments(edgeGeo, edgeMat);
           lines.position.copy(mesh.position);
+          lines.rotation.order = 'ZXY';
+          lines.rotation.copy(mesh.rotation);
           root.add(lines);
         }
       }

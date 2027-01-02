@@ -62,8 +62,8 @@ class _LiquidNavBarState extends State<LiquidNavBar> {
         child: Center(
           heightFactor: 1.0,
           child: Container(
-            width: 196,
-            height: 58,
+            width: 186,
+            height: 54,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
               boxShadow: const [
@@ -82,7 +82,7 @@ class _LiquidNavBarState extends State<LiquidNavBar> {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(999),
               child: BackdropFilter(
-                filter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                filter: ui.ImageFilter.blur(sigmaX: 30, sigmaY: 30),
                 child: Container(
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
@@ -91,12 +91,12 @@ class _LiquidNavBarState extends State<LiquidNavBar> {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        Color.fromRGBO(255, 255, 255, 0.92),
-                        Color.fromRGBO(255, 255, 255, 0.84),
+                        Color.fromRGBO(255, 255, 255, 0.80),
+                        Color.fromRGBO(255, 255, 255, 0.68),
                       ],
                     ),
                     border: Border.all(
-                      color: const Color.fromRGBO(255, 255, 255, 0.96),
+                      color: const Color.fromRGBO(255, 255, 255, 0.94),
                       width: 1.0,
                     ),
                   ),

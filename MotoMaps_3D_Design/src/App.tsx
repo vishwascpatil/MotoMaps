@@ -25,7 +25,7 @@ import { formatLength, formatNumber, parseStlBuffer, renderPartThumbnail } from 
 import {
   CLEARANCE_CHECKS,
   DEFAULT_TRANSFORM,
-  DUPONT_WIRING_ROWS,
+  PRINT_ORDER_ROWS,
   getMotoMapsPartMeta,
 } from './lib/motomapsPreset';
 import { MotoMapsViewport, type MotoMapsViewportHandle } from './components/MotoMapsViewport';
@@ -90,10 +90,10 @@ export function App() {
       partsRef.current.forEach((p) => p.geometry.dispose());
       setParts(loaded);
       setSelectedPartId(loaded[0]?.id ?? null);
-      setStatus(`Loaded ${loaded.length} MotoMaps STL files`);
+      setStatus(`Loaded ${loaded.length} pcb-enclosure-stl files`);
       window.setTimeout(() => viewportRef.current?.applyCameraPreset('iso'), 80);
     } catch {
-      setStatus('Could not scan stl-files/');
+      setStatus('Could not scan pcb-enclosure-stl/');
     } finally {
       setScanning(false);
     }
@@ -119,18 +119,25 @@ export function App() {
   };
 
   const snapAllSequentially = () => {
-    // Interactive demo: pop all parts out, then click them in one by one with audible snap!
+    // Bottom-to-top click assembly demo onto the main shell
+    const orderKeys = [
+      /05_Handlebar_Clamp/i,
+      /06_Back_Plate/i,
+      /04_Dummy_Battery/i,
+      /03_Dummy_PCB/i,
+      /01_Front_Lid/i,
+    ];
     setExplodeAmount(0);
-    setParts((prev) => prev.map((p) => ({ ...p, visible: /Main_Shell/i.test(p.name) })));
-    const order = parts
-      .filter((p) => !/Main_Shell/i.test(p.name))
-      .sort((a, b) => b.name.localeCompare(a.name));
-    order.forEach((p, idx) => {
+    setParts((prev) => prev.map((p) => ({ ...p, visible: /02_Main_Shell/i.test(p.name) })));
+    const ordered = orderKeys
+      .map((rx) => parts.find((p) => rx.test(p.name)))
+      .filter((p): p is StlPartItem => Boolean(p));
+    ordered.forEach((p, idx) => {
       window.setTimeout(() => {
         setParts((prev) => prev.map((x) => (x.id === p.id ? { ...x, visible: true } : x)));
         setSelectedPartId(p.id);
         playSnapClick(/Front_Lid/i.test(p.name) ? 'lid' : 'snap');
-      }, 240 * (idx + 1));
+      }, 260 * (idx + 1));
     });
   };
 
@@ -145,22 +152,20 @@ export function App() {
     setParts((prev) => prev.map((p) => (p.id === id ? { ...p, opacity } : p)));
   };
 
-  const rearPart = parts.find((p) => /02_MotoMaps_Main_Shell/i.test(p.name));
+  const rearPart = parts.find((p) => /02_Main_Shell/i.test(p.name));
   const rearTranslucent = (rearPart?.opacity ?? 1) < 0.8;
 
   const groupedParts = useMemo(() => {
-    const order = ['enclosure', 'electronics', 'wiring', 'hardware'] as const;
+    const order = ['enclosure', 'electronics', 'hardware'] as const;
     return order
       .map((cat) => ({
         cat,
-            title:
+        title:
           cat === 'enclosure'
-            ? '3D-Printable Parts (2 + Clamp)'
+            ? 'Puck Enclosure STLs'
             : cat === 'electronics'
-              ? 'Components + Header Pins'
-              : cat === 'wiring'
-                ? 'Female DuPont Harness'
-                : 'Fasteners',
+              ? 'Fit-Check Dummies'
+              : 'Handlebar Mount',
         items: parts.filter((p) => getMotoMapsPartMeta(p.name).category === cat),
       }))
       .filter((g) => g.items.length > 0);
@@ -186,7 +191,7 @@ export function App() {
               )}
             </div>
             <p className="text-[10.5px] font-medium tracking-[0.14em] text-slate-400 uppercase">
-              78 × 54 × 75.8 mm · 100% Screwless · Every Part Snap-Clicks · 15 cm DuPont Ready
+              pcb-enclosure-stl · Ø58 × 22.4 mm Watertight Puck · ESP32-C3 Custom PCB Ready
             </p>
           </div>
         </div>
@@ -503,11 +508,11 @@ export function App() {
             </div>
           )}
 
-          {/* DuPont Jumper Clearance Report */}
+          {/* PCB Enclosure Specs */}
           <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3">
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-emerald-800 uppercase">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              DuPont Jumper Clearance
+              PCB Enclosure Specs
             </div>
             <div className="space-y-1.5">
               {CLEARANCE_CHECKS.map((row) => (
@@ -519,22 +524,21 @@ export function App() {
             </div>
           </div>
 
-          {/* Female-to-Female Jumper Wiring Chart */}
+          {/* Recommended Print Order */}
           <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-3">
             <div className="mb-2 text-[11px] font-bold tracking-wider text-slate-500 uppercase">
-              Female Jumper Wiring Guide
+              Print Order (Fit-Check First)
             </div>
             <div className="space-y-1.5">
-              {DUPONT_WIRING_ROWS.map((w) => (
-                <div key={w.from} className="flex items-center gap-2 text-[11px]">
+              {PRINT_ORDER_ROWS.map((row) => (
+                <div key={row.step} className="flex items-center gap-2 text-[11px]">
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: w.color }}
+                    style={{ backgroundColor: row.color }}
                   />
-                  <span className="truncate font-medium text-slate-700">{w.from}</span>
-                  <span className="text-slate-400">→</span>
-                  <span className="ml-auto shrink-0 font-mono text-[10.5px] text-slate-600">
-                    {w.to}
+                  <span className="shrink-0 font-semibold text-slate-700">{row.step}</span>
+                  <span className="ml-auto truncate font-mono text-[10.5px] text-slate-600">
+                    {row.part}
                   </span>
                 </div>
               ))}

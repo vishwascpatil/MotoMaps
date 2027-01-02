@@ -35,7 +35,7 @@ function scanStlDirectory(rootDir: string, currentDir = rootDir): ScannedStlFile
         relativePath: rel,
         size: stat.size,
         modifiedAt: stat.mtime.toISOString(),
-        url: `/stl-files/${encodedRel}`,
+        url: `/pcb-enclosure-stl/${encodedRel}`,
       });
     }
   }
@@ -58,12 +58,12 @@ function createStlMiddleware(stlDir: string) {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.end(JSON.stringify({ directory: 'stl-files', files }));
+      res.end(JSON.stringify({ directory: 'pcb-enclosure-stl', files }));
       return;
     }
 
-    if (pathname.startsWith('/stl-files/')) {
-      const encodedRel = pathname.slice('/stl-files/'.length);
+    if (pathname.startsWith('/pcb-enclosure-stl/')) {
+      const encodedRel = pathname.slice('/pcb-enclosure-stl/'.length);
       const decodedSegments = encodedRel
         .split('/')
         .filter(Boolean)
@@ -108,7 +108,7 @@ function createStlMiddleware(stlDir: string) {
 
 function localStlDirectoryPlugin(): Plugin {
   const rootDir = path.dirname(fileURLToPath(import.meta.url));
-  const stlDir = path.resolve(rootDir, 'stl-files');
+  const stlDir = path.resolve(rootDir, 'pcb-enclosure-stl');
   let outDir = path.resolve(rootDir, 'dist');
 
   return {
@@ -128,12 +128,12 @@ function localStlDirectoryPlugin(): Plugin {
     closeBundle() {
       const files = scanStlDirectory(stlDir);
       const apiDir = path.join(outDir, 'api');
-      const distStlDir = path.join(outDir, 'stl-files');
+      const distStlDir = path.join(outDir, 'pcb-enclosure-stl');
       fs.mkdirSync(apiDir, { recursive: true });
       fs.mkdirSync(distStlDir, { recursive: true });
       fs.writeFileSync(
         path.join(apiDir, 'stl-files.json'),
-        JSON.stringify({ directory: 'stl-files', files }, null, 2),
+        JSON.stringify({ directory: 'pcb-enclosure-stl', files }, null, 2),
         'utf-8'
       );
       for (const file of files) {

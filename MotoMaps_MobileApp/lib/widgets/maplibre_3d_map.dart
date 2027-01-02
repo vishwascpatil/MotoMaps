@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -25,6 +26,11 @@ class MapLibre3dMap extends StatefulWidget {
   final ValueChanged<bool>? on3dChanged;
   final Future<void> Function()? onRecenterGps;
   final VoidCallback? onSwitchToGoogle;
+  final bool fullBleed;
+  final double topInset;
+  final double bottomOverlayOffset;
+  final double topBannerOffset;
+  final VoidCallback? onOpenLayers;
 
   const MapLibre3dMap({
     super.key,
@@ -40,6 +46,11 @@ class MapLibre3dMap extends StatefulWidget {
     this.on3dChanged,
     this.onRecenterGps,
     this.onSwitchToGoogle,
+    this.fullBleed = false,
+    this.topInset = 0,
+    this.bottomOverlayOffset = 12,
+    this.topBannerOffset = 152,
+    this.onOpenLayers,
   });
 
   @override
@@ -120,6 +131,14 @@ class _MapLibre3dMapState extends State<MapLibre3dMap> {
     if (modeChanged) {
       _tilt3d = widget.is3d;
       unawaited(_apply3dMode());
+    }
+
+    // Automatically match Apple Maps' sleek dark night map during active navigation!
+    if (oldWidget.navigating != widget.navigating && _darkStyle != widget.navigating) {
+      _darkStyle = widget.navigating;
+      _styleReady = false;
+      setState(() {});
+      return;
     }
 
     if (routeCleared) {
@@ -546,27 +565,56 @@ class _MapLibre3dMapState extends State<MapLibre3dMap> {
     _bearingDeg.value = 0.0;
   }
 
-  Widget _buildCompassButton() {
+  Widget _glassCapsule({required Widget child}) {
+    final bg = _darkStyle
+        ? const Color.fromRGBO(28, 32, 42, 0.78)
+        : const Color.fromRGBO(255, 255, 255, 0.80);
+    final rim = _darkStyle
+        ? const Color.fromRGBO(255, 255, 255, 0.16)
+        : const Color.fromRGBO(255, 255, 255, 0.94);
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: const [
+          BoxShadow(
+            color: Color.fromRGBO(15, 23, 42, 0.14),
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(22),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          child: Container(
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: rim, width: 0.9),
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGlassCompass() {
     return ValueListenableBuilder<double>(
       valueListenable: _bearingDeg,
       builder: (_, bearing, _) {
         final northUp = (bearing % 360).abs() < 1.5 || (360 - (bearing % 360)).abs() < 1.5;
         return Tooltip(
           message: northUp ? 'North up' : 'Reset north',
-          child: Material(
-            color: Colors.white.withValues(alpha: 0.96),
-            shape: const CircleBorder(),
-            elevation: 2.5,
-            child: InkWell(
-              onTap: () => unawaited(_resetNorth()),
-              customBorder: const CircleBorder(),
-              child: SizedBox(
-                width: 36,
-                height: 36,
-                child: Transform.rotate(
-                  angle: -bearing * math.pi / 180.0,
-                  child: const CustomPaint(painter: _CompassNeedlePainter()),
-                ),
+          child: InkWell(
+            onTap: () => unawaited(_resetNorth()),
+            child: SizedBox(
+              width: 42,
+              height: 42,
+              child: Transform.rotate(
+                angle: -bearing * math.pi / 180.0,
+                child: const CustomPaint(painter: _CompassNeedlePainter()),
               ),
             ),
           ),
@@ -575,30 +623,27 @@ class _MapLibre3dMapState extends State<MapLibre3dMap> {
     );
   }
 
-  Widget _overlayIconButton({
-    required IconData icon,
+  Widget _buildCapsuleDivider() => Container(
+        width: 26,
+        height: 0.7,
+        color: _darkStyle
+            ? const Color.fromRGBO(255, 255, 255, 0.16)
+            : const Color.fromRGBO(15, 23, 42, 0.10),
+      );
+
+  Widget _buildCapsuleItem({
+    required Widget child,
     required String tooltip,
     required VoidCallback onTap,
-    bool active = false,
   }) {
     return Tooltip(
       message: tooltip,
-      child: Material(
-        color: active ? AppColors.primaryBlue : Colors.white.withValues(alpha: 0.94),
-        shape: const CircleBorder(),
-        elevation: 2,
-        child: InkWell(
-          onTap: onTap,
-          customBorder: const CircleBorder(),
-          child: SizedBox(
-            width: 36,
-            height: 36,
-            child: Icon(
-              icon,
-              size: 18,
-              color: active ? Colors.white : AppColors.textPrimary,
-            ),
-          ),
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          width: 42,
+          height: 42,
+          child: Center(child: child),
         ),
       ),
     );
@@ -607,6 +652,250 @@ class _MapLibre3dMapState extends State<MapLibre3dMap> {
   @override
   Widget build(BuildContext context) {
     final route = widget.route;
+    final fg = _darkStyle ? Colors.white : AppColors.textPrimary;
+    final mapContent = Stack(
+      children: [
+        Listener(
+          onPointerDown: (_) {
+            if (_followRider) {
+              setState(() => _followRider = false);
+            }
+          },
+          child: MapLibreMap(
+            key: ValueKey(_darkStyle ? 'ml_dark' : 'ml_liberty'),
+            styleString: _darkStyle ? _nightStyle : _dayStyle,
+            initialCameraPosition: CameraPosition(
+              target: _toLatLng(widget.riderPosition),
+              zoom: _desiredZoom,
+              tilt: _desiredTilt,
+              bearing: _desiredBearing,
+            ),
+            compassEnabled: false,
+            trackCameraPosition: true,
+            onCameraMove: (pos) => _bearingDeg.value = pos.bearing,
+            onCameraIdle: () {
+              final b = _ctrl?.cameraPosition?.bearing;
+              if (b != null) _bearingDeg.value = b;
+            },
+            rotateGesturesEnabled: true,
+            tiltGesturesEnabled: true,
+            myLocationEnabled: false,
+            gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+              Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+            },
+            onMapCreated: (c) {
+              _ctrl = c;
+              _styleReady = false;
+            },
+            onStyleLoadedCallback: _onStyleLoaded,
+          ),
+        ),
+
+        // Non-fullBleed fallback status chip (hidden in fullBleed Apple Maps mode where HomeScreen draws top-left pill)
+        if (!widget.fullBleed)
+          Positioned(
+            top: 12 + widget.topInset,
+            left: 12,
+            child: _glassCapsule(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.view_in_ar_rounded,
+                      color: widget.rerouting
+                          ? AppColors.amberWarning
+                          : widget.arrived
+                              ? AppColors.emeraldAccent
+                              : AppColors.primaryBlue,
+                      size: 14,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      widget.rerouting
+                          ? 'Rerouting...'
+                          : widget.arrived
+                              ? 'Arrived'
+                              : (_tilt3d ? '3D Map' : '2D Map'),
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+        // Exact Apple Maps controls layout matching screenshots #1, #2, #5, #6, #7, #12
+        if (widget.navigating) ...[
+          // Active Navigation right-edge circular buttons (screenshot #7: teal overview + dark 2D/3D + compass)
+          Positioned(
+            top: widget.topInset + widget.topBannerOffset,
+            right: 14,
+            child: Column(
+              children: [
+                if (route != null) ...[
+                  Material(
+                    color: const Color(0xFF1E7E73),
+                    shape: const CircleBorder(),
+                    elevation: 3,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () {
+                        AppHaptics.tick();
+                        unawaited(_fitRoute(route));
+                      },
+                      child: const SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Icon(Icons.route_rounded, color: Colors.white, size: 21),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                _glassCapsule(
+                  child: _buildCapsuleItem(
+                    tooltip: _tilt3d ? 'Switch to 2D' : 'Switch to 3D',
+                    onTap: _toggleTilt,
+                    child: Text(
+                      _tilt3d ? '2D' : '3D',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                _glassCapsule(child: _buildGlassCompass()),
+              ],
+            ),
+          ),
+          // Active Navigation bottom-left cyan location button (screenshot #1)
+          Positioned(
+            left: 14,
+            bottom: widget.bottomOverlayOffset,
+            child: _glassCapsule(
+              child: _buildCapsuleItem(
+                tooltip: 'Re-center to exact GPS',
+                onTap: () => unawaited(_centerOnRider()),
+                child: Icon(
+                  _followRider ? Icons.near_me_rounded : Icons.near_me_outlined,
+                  size: 21,
+                  color: const Color(0xFF4CC9F0),
+                ),
+              ),
+            ),
+          ),
+        ] else ...[
+          // Explore / Directions bottom-right vertical Liquid Glass pill (screenshots #2, #5, #6, #12)
+          Positioned(
+            right: 12,
+            bottom: widget.bottomOverlayOffset,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!_followRider) ...[
+                  _glassCapsule(child: _buildGlassCompass()),
+                  const SizedBox(height: 8),
+                ],
+                _glassCapsule(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildCapsuleItem(
+                        tooltip: _tilt3d ? 'Switch to 2D' : 'Switch to 3D',
+                        onTap: _toggleTilt,
+                        child: Icon(
+                          _tilt3d ? Icons.public_rounded : Icons.map_rounded,
+                          size: 20,
+                          color: fg,
+                        ),
+                      ),
+                      _buildCapsuleDivider(),
+                      _buildCapsuleItem(
+                        tooltip: 'Re-center to exact GPS',
+                        onTap: () => unawaited(_centerOnRider()),
+                        child: Icon(
+                          _followRider ? Icons.near_me_rounded : Icons.near_me_outlined,
+                          size: 20,
+                          color: const Color(0xFF007AFF),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
+        // Optional Google fallback chip tucked cleanly top-right when not navigating
+        if (!widget.navigating && widget.onSwitchToGoogle != null && !kIsWeb)
+          Positioned(
+            top: 12 + widget.topInset,
+            right: 12,
+            child: _glassCapsule(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(22),
+                onTap: () {
+                  AppHaptics.tick();
+                  widget.onSwitchToGoogle!();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                  child: Text(
+                    'Google',
+                    style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+        // Floating "Re-center" pill when panned away (explore mode)
+        if (!widget.navigating && !_followRider)
+          Positioned(
+            left: 66,
+            bottom: widget.bottomOverlayOffset + 2,
+            child: _glassCapsule(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(22),
+                onTap: () => unawaited(_centerOnRider()),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.near_me_rounded, size: 15, color: Color(0xFF007AFF)),
+                      SizedBox(width: 5),
+                      Text(
+                        'Re-center',
+                        style: TextStyle(
+                          color: Color(0xFF007AFF),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+
+    if (widget.fullBleed) {
+      return SizedBox.expand(child: mapContent);
+    }
+
     return Container(
       height: widget.height,
       width: double.infinity,
@@ -628,216 +917,7 @@ class _MapLibre3dMapState extends State<MapLibre3dMap> {
         ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: Stack(
-        children: [
-          Listener(
-            onPointerDown: (_) {
-              if (_followRider) {
-                setState(() => _followRider = false);
-              }
-            },
-            child: MapLibreMap(
-              key: ValueKey(_darkStyle ? 'ml_dark' : 'ml_liberty'),
-              styleString: _darkStyle ? _nightStyle : _dayStyle,
-              initialCameraPosition: CameraPosition(
-                target: _toLatLng(widget.riderPosition),
-                zoom: _desiredZoom,
-                tilt: _desiredTilt,
-                bearing: _desiredBearing,
-              ),
-              compassEnabled: false,
-              trackCameraPosition: true,
-              onCameraMove: (pos) => _bearingDeg.value = pos.bearing,
-              onCameraIdle: () {
-                final b = _ctrl?.cameraPosition?.bearing;
-                if (b != null) _bearingDeg.value = b;
-              },
-              rotateGesturesEnabled: true,
-              tiltGesturesEnabled: true,
-              myLocationEnabled: false,
-              gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-                Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
-              },
-              onMapCreated: (c) {
-                _ctrl = c;
-                _styleReady = false;
-              },
-              onStyleLoadedCallback: _onStyleLoaded,
-            ),
-          ),
-
-          // Top-left status + engine switch pill
-          Positioned(
-            top: 12,
-            left: 12,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.94),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: const Color(0xFFE5E5EA), width: 0.8),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.08),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.view_in_ar_rounded,
-                        color: widget.rerouting
-                            ? AppColors.amberWarning
-                            : widget.arrived
-                                ? AppColors.emeraldAccent
-                                : AppColors.primaryBlue,
-                        size: 14,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        widget.rerouting
-                            ? 'Rerouting...'
-                            : widget.arrived
-                                ? 'Arrived'
-                                : (_tilt3d ? '3D Map' : '2D Map'),
-                        style: const TextStyle(
-                          color: Color(0xFF1C1C1E),
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (widget.onSwitchToGoogle != null && !kIsWeb) ...[
-                  const SizedBox(width: 6),
-                  Material(
-                    color: Colors.white.withValues(alpha: 0.94),
-                    borderRadius: BorderRadius.circular(20),
-                    elevation: 1.5,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () {
-                        AppHaptics.tick();
-                        widget.onSwitchToGoogle!();
-                      },
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        child: Text(
-                          'Google',
-                          style: TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-
-          // Top-right 3D tilt & Day/Night controls
-          Positioned(
-            top: 12,
-            right: 12,
-            child: Column(
-              children: [
-                _overlayIconButton(
-                  icon: _tilt3d ? Icons.view_in_ar_rounded : Icons.map_outlined,
-                  tooltip: _tilt3d ? 'Switch to 2D flat view' : 'Switch to 3D tilted view',
-                  active: _tilt3d,
-                  onTap: _toggleTilt,
-                ),
-                const SizedBox(height: 8),
-                _overlayIconButton(
-                  icon: _darkStyle ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                  tooltip: _darkStyle ? 'Day map' : 'Night map',
-                  active: _darkStyle,
-                  onTap: () {
-                    AppHaptics.tick();
-                    setState(() {
-                      _darkStyle = !_darkStyle;
-                      _styleReady = false;
-                    });
-                  },
-                ),
-                const SizedBox(height: 8),
-                _buildCompassButton(),
-              ],
-            ),
-          ),
-
-          // Bottom-left Google-Maps-style floating Re-center pill (shows whenever panned away)
-          if (!_followRider)
-            Positioned(
-              left: 12,
-              bottom: 12,
-              child: Material(
-                color: Colors.white.withValues(alpha: 0.96),
-                borderRadius: BorderRadius.circular(999),
-                elevation: 3,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(999),
-                  onTap: () => unawaited(_centerOnRider()),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.my_location_rounded, size: 17, color: AppColors.primaryBlue),
-                        SizedBox(width: 6),
-                        Text(
-                          'Re-center',
-                          style: TextStyle(
-                            color: AppColors.primaryBlue,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-          // Bottom-right Fit Route & exact GPS crosshair buttons
-          Positioned(
-            right: 12,
-            bottom: 12,
-            child: Column(
-              children: [
-                if (route != null) ...[
-                  _overlayIconButton(
-                    icon: Icons.fit_screen_rounded,
-                    tooltip: 'Fit route',
-                    onTap: () {
-                      AppHaptics.tick();
-                      unawaited(_fitRoute(route));
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                _overlayIconButton(
-                  icon: _followRider ? Icons.my_location_rounded : Icons.location_searching_rounded,
-                  tooltip: 'Re-center to exact GPS',
-                  active: _followRider,
-                  onTap: () => unawaited(_centerOnRider()),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+      child: mapContent,
     );
   }
 }
